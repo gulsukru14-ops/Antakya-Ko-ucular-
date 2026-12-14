@@ -14,29 +14,52 @@ import { CHARACTERS, type CharacterId } from './types';
 
 export const CHARACTER_VARLIKLAR_DIR = 'varlıklar/';
 export const CHARACTER_VARLIKLAR_ASCII_DIR = 'varliklar/';
+export const CHARACTER_MODELLER_DIR = 'modeller/karakterler/';
 export const CHARACTER_MODELS_DIR = 'models/characters/';
-export const CHARACTER_MANIFEST_URL = './varlıklar/manifest.json';
-export const CHARACTER_MODELS_MANIFEST_URL = './models/characters/manifest.json';
+
+/** Standart manifest arama sırası (web/APK köküne göre göreli yollar; 'www/' öneki kullanılmaz) */
+export const MANIFEST_SEARCH_CANDIDATES: ReadonlyArray<{
+  manifestUrl: string;
+  modelBaseDirs: readonly string[];
+}> = [
+  {
+    manifestUrl: './models/characters/manifest.json',
+    modelBaseDirs: ['./models/characters/', './modeller/karakterler/', './varlıklar/'],
+  },
+  {
+    manifestUrl: './modeller/karakter/manifest.json',
+    modelBaseDirs: ['./modeller/karakterler/', './modeller/karakter/', './models/characters/'],
+  },
+  {
+    manifestUrl: './modeller/karakterler/manifest.json',
+    modelBaseDirs: ['./modeller/karakterler/', './models/characters/'],
+  },
+  {
+    manifestUrl: './varlıklar/manifest.json',
+    modelBaseDirs: ['./varlıklar/', './models/characters/', './modeller/karakterler/'],
+  },
+];
+
+export const CHARACTER_MANIFEST_URL = MANIFEST_SEARCH_CANDIDATES[0].manifestUrl;
 
 /**
- * 22 karakter için varlıklar/ klasöründeki standart numaralı .glb dosya adları
- * (01_hakan.glb ... 22_esra.glb).
+ * 22 karakter için standart numaralı .glb dosya adları (01_hakan.glb ... 22_esra.glb).
  */
 export const CHARACTER_GLB_FILENAMES: Record<CharacterId, string> = {
   hakan: '01_hakan.glb',
   furkan: '02_furkan.glb',
   hamdi: '03_avci_bocek_faruk.glb',
-  busra: '04_busra.glb',
-  mustafa: '05_mustafa.glb',
-  rumeysa: '06_rumeysa.glb',
-  zeynep: '07_zeynep.glb',
-  hatice: '08_hatice.glb',
-  mehmet: '09_mehmet.glb',
-  emre: '10_emre.glb',
-  elif: '11_elif.glb',
-  burak: '12_burak.glb',
+  busra: '10_busra.glb',
+  mustafa: '09_mustafa.glb',
+  rumeysa: '11_rumeysa.glb',
+  zeynep: '12_zeynep.glb',
+  hatice: '13_hatice.glb',
+  mehmet: '05_mehmet.glb',
+  emre: '07_emre.glb',
+  elif: '18_elif.glb',
+  burak: '17_burak.glb',
   melis: '13_melis.glb',
-  kerem: '14_kerem.glb',
+  kerem: '21_kerem.glb',
   cemre: '15_cemre.glb',
   can: '16_can.glb',
   ece: '17_ece.glb',
@@ -68,6 +91,7 @@ export const STANDARD_CHARACTER_GLB_CONFIG: GlbNormalizationConfig = {
 
 export interface CharacterManifestEntryObject {
   file?: string;
+  dosya?: string;
   url?: string;
   targetHeight?: number;
   forwardRotationY?: number;
@@ -77,7 +101,9 @@ export type CharacterManifestEntry = string | CharacterManifestEntryObject;
 
 export interface CharacterModelsManifest {
   characters?: Partial<Record<string, CharacterManifestEntry>>;
+  karakterler?: Partial<Record<string, CharacterManifestEntry>>;
   files?: string[];
+  dosyalar?: string[];
 }
 
 export interface GltfLoaderLike {
@@ -96,7 +122,7 @@ export interface LoadCharacterOptions {
   gltfLoader?: GltfLoaderLike;
   /** İsteğe bağlı özel fetch fonksiyonu */
   fetchFn?: typeof fetch;
-  /** Manifest dosyası boşken de ./varlıklar/<dosya>.glb doğrudan denensin mi (varsayılan: false) */
+  /** Manifest dosyası boş/yoksa da doğrudan aday .glb yollarını dene */
   probeWithoutManifest?: boolean;
   /** Doğrudan bilinen bir manifest haritası enjekte etmek için */
   manifestOverride?: CharacterModelsManifest | null;
@@ -104,24 +130,60 @@ export interface LoadCharacterOptions {
   shouldAbort?: () => boolean;
 }
 
-export interface CharacterLoadResult {
+export interface CharacterLoadStatus {
   charId: CharacterId;
+  charName: string;
   source: 'glb' | 'procedural_fallback';
-  rig: CharacterRig;
   modelUrl: string | null;
+  manifestUrl: string | null;
   clipCount: number;
+  reason: string;
+  attemptedUrls: string[];
+}
+
+export interface CharacterLoadResult extends CharacterLoadStatus {
+  rig: CharacterRig;
 }
 
 let cachedFallbackTextures: ProceduralTexturePack | null = null;
 let sharedGltfLoader: GLTFLoader | null = null;
-let cachedManifestPromise: Promise<CharacterModelsManifest | null> | null = null;
+let cachedManifestLookupPromise: Promise<ManifestLookupResult> | null = null;
+
+interface ManifestLookupResult {
+  manifest: CharacterModelsManifest | null;
+  manifestUrl: string | null;
+  modelBaseDirs: readonly string[];
+  diagnostic: string;
+}
 
 /**
- * Vite derleme zamanı /varlıklar/*.glb, /varliklar/*.glb ve /models/characters/*.glb taraması.
- * Klasörlerde .glb yoksa boş nesne döner; Node test ortamında güvenle {} döner.
+ * Vite derleme zamanı .glb taraması (/models/characters, /modeller/karakterler, /varlıklar).
+ * Node test ortamında güvenle {} döner.
  */
 function getBundledCharacterGlbLoaders(): Record<string, () => Promise<string>> {
   const merged: Record<string, () => Promise<string>> = {};
+  try {
+    Object.assign(
+      merged,
+      import.meta.glob('/models/characters/*.glb', {
+        query: '?url',
+        import: 'default',
+      }) as Record<string, () => Promise<string>>,
+    );
+  } catch {
+    // Node/tsx ortamında yoksay
+  }
+  try {
+    Object.assign(
+      merged,
+      import.meta.glob('/modeller/karakterler/*.glb', {
+        query: '?url',
+        import: 'default',
+      }) as Record<string, () => Promise<string>>,
+    );
+  } catch {
+    // Node/tsx ortamında yoksay
+  }
   try {
     Object.assign(
       merged,
@@ -137,17 +199,6 @@ function getBundledCharacterGlbLoaders(): Record<string, () => Promise<string>> 
     Object.assign(
       merged,
       import.meta.glob('/varliklar/*.glb', {
-        query: '?url',
-        import: 'default',
-      }) as Record<string, () => Promise<string>>,
-    );
-  } catch {
-    // Node/tsx ortamında yoksay
-  }
-  try {
-    Object.assign(
-      merged,
-      import.meta.glob('/models/characters/*.glb', {
         query: '?url',
         import: 'default',
       }) as Record<string, () => Promise<string>>,
@@ -180,8 +231,7 @@ export function normalizeTurkishSlug(value: string, separator: '_' | '-' = '_'):
 }
 
 /**
- * Karakter ID ve görünen adına göre varlıklar/ içinde aranacak olası kök isimleri.
- * Örn: 'hamdi' (Avcı Böcek Faruk) -> ['hamdi', 'avci_bocek_faruk', 'avci-bocek-faruk', 'faruk']
+ * Karakter ID ve görünen adına göre aranacak olası kök isimleri.
  */
 export function getCharacterGlbCandidateNames(charId: CharacterId): string[] {
   const char = CHARACTERS.find((c) => c.id === charId);
@@ -207,8 +257,7 @@ export function getCharacterGlbCandidateNames(charId: CharacterId): string[] {
 }
 
 /**
- * Karakter için varlıklar/ klasöründe aranacak olası .glb dosya adları
- * (örn: ['01_hakan.glb', 'hakan.glb']).
+ * Karakter için olası .glb dosya adları (örn: ['01_hakan.glb', 'hakan.glb']).
  */
 export function getCharacterGlbCandidateFiles(charId: CharacterId): string[] {
   const files: string[] = [];
@@ -240,58 +289,116 @@ function getOrCreateGltfLoader(custom?: GltfLoaderLike): GltfLoaderLike {
   return sharedGltfLoader;
 }
 
+function manifestHasEntries(manifest: CharacterModelsManifest | null): boolean {
+  if (!manifest) return false;
+  const charCount =
+    Object.keys(manifest.characters ?? {}).length +
+    Object.keys(manifest.karakterler ?? {}).length;
+  const fileCount =
+    (Array.isArray(manifest.files) ? manifest.files.length : 0) +
+    (Array.isArray(manifest.dosyalar) ? manifest.dosyalar.length : 0);
+  return charCount > 0 || fileCount > 0;
+}
+
 async function fetchManifestAt(
   activeFetch: typeof fetch,
   url: string,
-): Promise<CharacterModelsManifest | null> {
+): Promise<{ manifest: CharacterModelsManifest | null; error?: string }> {
   try {
     const res = await activeFetch(url, { cache: 'no-cache' });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      return { manifest: null, error: `${url}: HTTP ${res.status}` };
+    }
     const ct = (res.headers?.get('content-type') ?? '').toLowerCase();
-    if (ct.includes('text/html')) return null;
+    if (ct.includes('text/html')) {
+      return { manifest: null, error: `${url}: HTML döndü (404 yedeği)` };
+    }
     const data = (await res.json()) as CharacterModelsManifest;
-    if (!data || typeof data !== 'object') return null;
-    return data;
-  } catch {
-    return null;
+    if (!data || typeof data !== 'object') {
+      return { manifest: null, error: `${url}: Geçersiz JSON` };
+    }
+    return { manifest: data };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { manifest: null, error: `${url}: ${msg}` };
   }
 }
 
 async function loadCharacterManifest(
   fetchFn?: typeof fetch,
   manifestOverride?: CharacterModelsManifest | null,
-): Promise<{ manifest: CharacterModelsManifest; baseDir: string } | null> {
+): Promise<ManifestLookupResult> {
   if (manifestOverride !== undefined) {
-    return manifestOverride
-      ? { manifest: manifestOverride, baseDir: CHARACTER_VARLIKLAR_DIR }
-      : null;
+    if (!manifestOverride) {
+      return {
+        manifest: null,
+        manifestUrl: null,
+        modelBaseDirs: MANIFEST_SEARCH_CANDIDATES[0].modelBaseDirs,
+        diagnostic: 'Manifest devre dışı (manifestOverride: null)',
+      };
+    }
+    return {
+      manifest: manifestOverride,
+      manifestUrl: 'manifestOverride',
+      modelBaseDirs: MANIFEST_SEARCH_CANDIDATES[0].modelBaseDirs,
+      diagnostic: 'Manifest bellekten okundu',
+    };
   }
+
   const activeFetch =
     fetchFn ??
     (typeof globalThis.fetch === 'function' ? globalThis.fetch : undefined);
   if (!activeFetch || typeof window === 'undefined') {
-    return null;
+    return {
+      manifest: null,
+      manifestUrl: null,
+      modelBaseDirs: MANIFEST_SEARCH_CANDIDATES[0].modelBaseDirs,
+      diagnostic: 'Tarayıcı fetch ortamı yok (Node/headless)',
+    };
   }
-  if (!cachedManifestPromise) {
-    cachedManifestPromise = (async () => {
-      const primary = await fetchManifestAt(activeFetch, CHARACTER_MANIFEST_URL);
-      if (
-        primary &&
-        ((primary.characters && Object.keys(primary.characters).length > 0) ||
-          (Array.isArray(primary.files) && primary.files.length > 0))
-      ) {
-        return primary;
+
+  if (!cachedManifestLookupPromise) {
+    cachedManifestLookupPromise = (async () => {
+      const errors: string[] = [];
+      let emptyManifestResult: ManifestLookupResult | null = null;
+
+      for (const candidate of MANIFEST_SEARCH_CANDIDATES) {
+        const res = await fetchManifestAt(activeFetch, candidate.manifestUrl);
+        if (res.manifest) {
+          if (manifestHasEntries(res.manifest)) {
+            return {
+              manifest: res.manifest,
+              manifestUrl: candidate.manifestUrl,
+              modelBaseDirs: candidate.modelBaseDirs,
+              diagnostic: `Manifest okundu: ${candidate.manifestUrl}`,
+            };
+          }
+          if (!emptyManifestResult) {
+            emptyManifestResult = {
+              manifest: res.manifest,
+              manifestUrl: candidate.manifestUrl,
+              modelBaseDirs: candidate.modelBaseDirs,
+              diagnostic: `Manifest boş (${candidate.manifestUrl})`,
+            };
+          }
+        } else if (res.error) {
+          errors.push(res.error);
+        }
       }
-      const fallback = await fetchManifestAt(
-        activeFetch,
-        CHARACTER_MODELS_MANIFEST_URL,
-      );
-      return fallback ?? primary;
+
+      if (emptyManifestResult) {
+        return emptyManifestResult;
+      }
+      return {
+        manifest: null,
+        manifestUrl: null,
+        modelBaseDirs: MANIFEST_SEARCH_CANDIDATES[0].modelBaseDirs,
+        diagnostic: `manifest.json bulunamadı (${errors.join(' | ')})`,
+      };
     })();
   }
-  const resolved = await cachedManifestPromise;
-  if (!resolved) return null;
-  return { manifest: resolved, baseDir: CHARACTER_VARLIKLAR_DIR };
+
+  return cachedManifestLookupPromise;
 }
 
 function resolveCandidateFromUrlList(
@@ -311,14 +418,17 @@ function resolveCandidateFromUrlList(
     if (exactMatch) return exactMatch.url;
   }
 
-  // 2. Herhangi bir 2 haneli sıra ön ekiyle (ör. 01_hakan.glb, 15_mustafa.glb) veya ön eksiz eşleşme
+  // 2. Herhangi bir sıra ön ekiyle (ör. 01_hakan.glb, 15_mustafa.glb) veya ön eksiz eşleşme
   for (const cand of candidates) {
+    const candSlug = normalizeTurkishSlug(cand, '_');
     const match = entries.find((entry) => {
       const rawBase =
         (entry.key.replace(/\\/g, '/').split('/').pop() ?? entry.key).toLowerCase();
-      const stemWithExt = normalizeTurkishSlug(rawBase.replace(/\.(glb|gltf)$/i, ''), '_');
+      const stemWithExt = normalizeTurkishSlug(
+        rawBase.replace(/\.(glb|gltf)$/i, ''),
+        '_',
+      );
       const stemWithoutPrefix = stemWithExt.replace(/^\d+[_-]?/, '');
-      const candSlug = normalizeTurkishSlug(cand, '_');
       return (
         stemWithExt === candSlug ||
         stemWithoutPrefix === candSlug ||
@@ -332,11 +442,15 @@ function resolveCandidateFromUrlList(
 }
 
 interface ResolvedCharacterSource {
-  url: string;
+  urls: string[];
+  manifestUrl: string | null;
   configOverrides?: Partial<GlbNormalizationConfig>;
 }
 
-function buildPublicAssetUrl(rawFile: string, defaultBaseDir: string): string {
+function buildPublicAssetUrls(
+  rawFile: string,
+  baseDirs: readonly string[],
+): string[] {
   if (
     rawFile.startsWith('./') ||
     rawFile.startsWith('/') ||
@@ -344,20 +458,24 @@ function buildPublicAssetUrl(rawFile: string, defaultBaseDir: string): string {
     rawFile.startsWith('https://') ||
     rawFile.startsWith('data:')
   ) {
-    return rawFile;
+    return [rawFile];
   }
   const hasExt = rawFile.endsWith('.glb') || rawFile.endsWith('.gltf');
   const fileName = hasExt ? rawFile : `${rawFile}.glb`;
-  return `./${defaultBaseDir}${fileName}`;
+  return Array.from(new Set(baseDirs.map((dir) => `${dir}${fileName}`)));
 }
 
 async function resolveCharacterGlbSource(
   charId: CharacterId,
   options?: LoadCharacterOptions,
-): Promise<ResolvedCharacterSource | null> {
+): Promise<{
+  resolved: ResolvedCharacterSource | null;
+  manifestUrl: string | null;
+  diagnostic: string;
+}> {
   const candidates = getCharacterGlbCandidateNames(charId);
 
-  // 1. Önce proje kökündeki /varlıklar/*.glb, /varliklar/*.glb (ve /models/characters/*.glb) Vite taramasına bak
+  // 1. Vite build-time glob taraması (/models/characters, /modeller/karakterler, /varlıklar)
   const bundledLoaders = getBundledCharacterGlbLoaders();
   const bundledKeys = Object.keys(bundledLoaders);
   if (bundledKeys.length > 0) {
@@ -369,32 +487,50 @@ async function resolveCharacterGlbSource(
       try {
         const resolvedUrl = await bundledLoaders[matchedKey]();
         if (resolvedUrl) {
-          return { url: resolvedUrl };
+          return {
+            resolved: { urls: [resolvedUrl], manifestUrl: 'vite-glob' },
+            manifestUrl: 'vite-glob',
+            diagnostic: `Vite glob eşleşmesi: ${matchedKey}`,
+          };
         }
       } catch {
-        // Vite glob öğesi çözülemezse diğer kaynaklara düş
+        // Diğer kaynaklara devam et
       }
     }
   }
 
-  // 2. public/varlıklar/manifest.json (veya enjekte edilmiş manifest) içinde ara
-  const manifestData = await loadCharacterManifest(
+  // 2. manifest.json içinde ara ("characters", "karakterler", "files", "dosyalar")
+  const manifestLookup = await loadCharacterManifest(
     options?.fetchFn,
     options?.manifestOverride,
   );
-  if (manifestData) {
-    const { manifest, baseDir } = manifestData;
-    if (manifest.characters) {
-      for (const cand of candidates) {
-        const entry = manifest.characters[cand];
-        if (!entry) continue;
-        if (typeof entry === 'string') {
-          return { url: buildPublicAssetUrl(entry, baseDir) };
-        }
-        const rawFile = entry.url ?? entry.file;
-        if (rawFile) {
-          return {
-            url: buildPublicAssetUrl(rawFile, baseDir),
+  const { manifest, manifestUrl, modelBaseDirs, diagnostic } = manifestLookup;
+
+  if (manifest) {
+    const charMap: Record<string, CharacterManifestEntry | undefined> = {
+      ...(manifest.karakterler ?? {}),
+      ...(manifest.characters ?? {}),
+    };
+
+    for (const cand of candidates) {
+      const entry = charMap[cand];
+      if (!entry) continue;
+      if (typeof entry === 'string') {
+        return {
+          resolved: {
+            urls: buildPublicAssetUrls(entry, modelBaseDirs),
+            manifestUrl,
+          },
+          manifestUrl,
+          diagnostic: `Manifest kaydı bulundu (${cand} -> ${entry})`,
+        };
+      }
+      const rawFile = entry.url ?? entry.file ?? entry.dosya;
+      if (rawFile) {
+        return {
+          resolved: {
+            urls: buildPublicAssetUrls(rawFile, modelBaseDirs),
+            manifestUrl,
             configOverrides: {
               ...(typeof entry.targetHeight === 'number'
                 ? { targetHeight: entry.targetHeight }
@@ -403,59 +539,96 @@ async function resolveCharacterGlbSource(
                 ? { forwardRotationY: entry.forwardRotationY }
                 : {}),
             },
-          };
-        }
+          },
+          manifestUrl,
+          diagnostic: `Manifest nesne kaydı bulundu (${cand} -> ${rawFile})`,
+        };
       }
     }
 
-    if (Array.isArray(manifest.files) && manifest.files.length > 0) {
+    const fileList = [
+      ...(Array.isArray(manifest.files) ? manifest.files : []),
+      ...(Array.isArray(manifest.dosyalar) ? manifest.dosyalar : []),
+    ];
+    if (fileList.length > 0) {
       const matchedFile = resolveCandidateFromUrlList(
         charId,
-        manifest.files.map((f) => ({ key: f, url: f })),
+        fileList.map((f) => ({ key: f, url: f })),
       );
       if (matchedFile) {
-        return { url: buildPublicAssetUrl(matchedFile, baseDir) };
+        return {
+          resolved: {
+            urls: buildPublicAssetUrls(matchedFile, modelBaseDirs),
+            manifestUrl,
+          },
+          manifestUrl,
+          diagnostic: `Manifest dosya listesi eşleşti (${matchedFile})`,
+        };
       }
+    }
+
+    if (!options?.probeWithoutManifest) {
+      return {
+        resolved: null,
+        manifestUrl,
+        diagnostic: `${manifestUrl ?? 'manifest.json'} içinde "${charId}" için .glb tanımı yok`,
+      };
     }
   }
 
-  // 3. İsteğe bağlı doğrudan ./varlıklar/<nn_karakter>.glb yoklaması
+  // 3. İsteğe bağlı doğrudan .glb URL yoklaması
   if (options?.probeWithoutManifest) {
     const primaryFile =
       CHARACTER_GLB_FILENAMES[charId] ?? `${candidates[0]}.glb`;
+    const urls = Array.from(
+      new Set([
+        ...MANIFEST_SEARCH_CANDIDATES[0].modelBaseDirs.map(
+          (dir) => `${dir}${primaryFile}`,
+        ),
+        ...MANIFEST_SEARCH_CANDIDATES[1].modelBaseDirs.map(
+          (dir) => `${dir}${primaryFile}`,
+        ),
+      ]),
+    );
     return {
-      url: `./${CHARACTER_VARLIKLAR_DIR}${primaryFile}`,
+      resolved: { urls, manifestUrl },
+      manifestUrl,
+      diagnostic: `Doğrudan yol deneniyor: ${urls[0]}`,
     };
   }
 
-  return null;
+  return {
+    resolved: null,
+    manifestUrl,
+    diagnostic,
+  };
 }
 
 function isValidGlbOrGltfBuffer(
   buffer: ArrayBuffer,
   contentType: string,
-): boolean {
+): { ok: boolean; error?: string } {
   const ct = contentType.toLowerCase();
   if (ct.includes('text/html') || ct.includes('application/xhtml')) {
-    return false;
+    return { ok: false, error: 'HTML döndü (dosya sunucuda/APK içinde bulunamadı)' };
   }
   if (buffer.byteLength < 12) {
-    return false;
+    return { ok: false, error: `Dosya çok kısa (${buffer.byteLength} bayt)` };
   }
   const view = new Uint8Array(buffer, 0, 4);
-  // Binary glTF magic header: 'glTF' (0x67, 0x6c, 0x54, 0x46)
   const isBinaryGlb =
     view[0] === 0x67 &&
     view[1] === 0x6c &&
     view[2] === 0x54 &&
     view[3] === 0x46;
-  if (isBinaryGlb) return true;
+  if (isBinaryGlb) return { ok: true };
 
-  // Embedded JSON .gltf starts with '{' after optional whitespace
   const headText = new TextDecoder()
     .decode(new Uint8Array(buffer, 0, Math.min(32, buffer.byteLength)))
     .trimStart();
-  return headText.startsWith('{');
+  if (headText.startsWith('{')) return { ok: true };
+
+  return { ok: false, error: 'Geçersiz GLB/GLTF dosya başlığı' };
 }
 
 function disposeObjectTree(root: THREE.Object3D): void {
@@ -479,6 +652,33 @@ function disposeObjectTree(root: THREE.Object3D): void {
 }
 
 /**
+ * Modelin içindeki yüz/ayakkabı/arka saç düğümlerine bakarak modelin zaten -Z'ye mi
+ * yoksa +Z'ye mi baktığını tespit eder.
+ */
+function detectModelForwardRotationY(
+  modelRoot: THREE.Object3D,
+  fallbackRotationY: number,
+): number {
+  const frontCues = ['Beard', 'HairAcc', 'HatBrim', 'Glasses', 'Shoe_L', 'Shoe_R'];
+  for (const name of frontCues) {
+    const obj = modelRoot.getObjectByName(name);
+    if (obj) {
+      if (obj.position.z < -0.005) return 0;
+      if (obj.position.z > 0.005) return Math.PI;
+    }
+  }
+  const backCues = ['HairBack', 'Backpack', 'Cape'];
+  for (const name of backCues) {
+    const obj = modelRoot.getObjectByName(name);
+    if (obj) {
+      if (obj.position.z > 0.005) return 0;
+      if (obj.position.z < -0.005) return Math.PI;
+    }
+  }
+  return fallbackRotationY;
+}
+
+/**
  * Yüklenen her .glb karakter modeline ortak ölçek (scale),
  * ayak tabanı zemin hizası (y = 0) ve koşu yönü (-Z) uygular.
  */
@@ -486,9 +686,18 @@ export function normalizeAndOrientGlbModel(
   modelRoot: THREE.Object3D,
   overrides?: Partial<GlbNormalizationConfig>,
 ): THREE.Group {
+  const forwardRotationY =
+    overrides?.forwardRotationY !== undefined
+      ? overrides.forwardRotationY
+      : detectModelForwardRotationY(
+          modelRoot,
+          STANDARD_CHARACTER_GLB_CONFIG.forwardRotationY,
+        );
+
   const cfg: GlbNormalizationConfig = {
     ...STANDARD_CHARACTER_GLB_CONFIG,
     ...overrides,
+    forwardRotationY,
   };
 
   modelRoot.position.set(0, 0, 0);
@@ -550,9 +759,62 @@ const CLIP_PATTERN_BY_STATE: Record<CharacterAnimationState, RegExp[]> = {
   wave: [/wave|greet|hello|selam/i, /idle/i],
 };
 
+interface ArticulatedLimbNode {
+  obj: THREE.Object3D;
+  restPos: THREE.Vector3;
+  restRot: THREE.Euler;
+}
+
+function captureLimb(
+  root: THREE.Object3D,
+  name: string,
+): ArticulatedLimbNode | null {
+  const obj = root.getObjectByName(name);
+  if (!obj) return null;
+  return {
+    obj,
+    restPos: obj.position.clone(),
+    restRot: obj.rotation.clone(),
+  };
+}
+
+function swingAroundPivot(
+  limb: ArticulatedLimbNode | null,
+  pivotOffsetY: number,
+  angleX: number,
+  angleZ = 0,
+): void {
+  if (!limb) return;
+  const pivotY = limb.restPos.y + pivotOffsetY;
+  limb.obj.position.y = pivotY - pivotOffsetY * Math.cos(angleX);
+  limb.obj.position.z = limb.restPos.z - pivotOffsetY * Math.sin(angleX);
+  limb.obj.rotation.set(limb.restRot.x + angleX, limb.restRot.y, limb.restRot.z + angleZ);
+}
+
+function swingShoeWithLeg(
+  shoe: ArticulatedLimbNode | null,
+  leg: ArticulatedLimbNode | null,
+  legPivotOffsetY: number,
+  angleX: number,
+): void {
+  if (!shoe) return;
+  if (!leg) {
+    shoe.obj.rotation.set(shoe.restRot.x + angleX, shoe.restRot.y, shoe.restRot.z);
+    return;
+  }
+  const pivotY = leg.restPos.y + legPivotOffsetY;
+  const dy = shoe.restPos.y - pivotY;
+  const dz = shoe.restPos.z - leg.restPos.z;
+  const cosA = Math.cos(angleX);
+  const sinA = Math.sin(angleX);
+  shoe.obj.position.y = pivotY + dy * cosA - dz * sinA;
+  shoe.obj.position.z = leg.restPos.z + dy * sinA + dz * cosA;
+  shoe.obj.rotation.set(shoe.restRot.x + angleX, shoe.restRot.y, shoe.restRot.z);
+}
+
 /**
  * Yüklenen .glb içindeki animasyon kliplerini (varsa) tek merkezden oynatır;
- * klip yoksa modele koşu/zıplama/kaykay hareketine uyumlu prosedürel gövde salınımı uygular.
+ * klip yoksa varsa Arm_L/Arm_R/Leg_L/Leg_R/Shoe_L/Shoe_R eklemlerini ve gövdeyi hareketlendirir.
  */
 export function createGlbAnimationController(
   mountGroup: THREE.Group,
@@ -567,6 +829,17 @@ export function createGlbAnimationController(
   const baseForwardRotY = mountGroup.rotation.y;
 
   if (validClips.length === 0) {
+    const body = captureLimb(modelRoot, 'Body');
+    const head = captureLimb(modelRoot, 'Head');
+    const armL = captureLimb(modelRoot, 'Arm_L');
+    const armR = captureLimb(modelRoot, 'Arm_R');
+    const legL = captureLimb(modelRoot, 'Leg_L');
+    const legR = captureLimb(modelRoot, 'Leg_R');
+    const shoeL = captureLimb(modelRoot, 'Shoe_L');
+    const shoeR = captureLimb(modelRoot, 'Shoe_R');
+    const antL = captureLimb(modelRoot, 'Ant_L');
+    const antR = captureLimb(modelRoot, 'Ant_R');
+
     let phase = 0;
     return {
       active: true,
@@ -577,40 +850,107 @@ export function createGlbAnimationController(
         const safeDt = Math.min(Math.max(dt, 0), 0.1);
         const pace =
           state === 'run'
-            ? 12.5
+            ? 13.5
             : state === 'walk'
-              ? 7.2
+              ? 7.5
               : state === 'dance'
                 ? 6.4
-                : 3.6;
+                : 3.8;
         phase += safeDt * Math.max(0.45, timeScale) * pace;
+        const swing = Math.sin(phase);
 
         if (state === 'run' || state === 'walk') {
           const amp = state === 'run' ? 0.075 : 0.045;
-          mountGroup.position.y = baseMountY + Math.abs(Math.sin(phase)) * amp;
-          mountGroup.rotation.z = Math.sin(phase) * (state === 'run' ? 0.055 : 0.035);
-          mountGroup.rotation.y = baseForwardRotY + Math.sin(phase) * 0.04;
+          const limbAmp = state === 'run' ? 0.78 : 0.52;
+          mountGroup.position.y = baseMountY + Math.abs(swing) * amp;
+          mountGroup.rotation.z = swing * (state === 'run' ? 0.045 : 0.03);
+          mountGroup.rotation.y = baseForwardRotY + swing * 0.04;
+
+          swingAroundPivot(armL, 0.3, -swing * limbAmp, -0.08);
+          swingAroundPivot(armR, 0.3, swing * limbAmp, 0.08);
+          swingAroundPivot(legL, 0.3, swing * limbAmp);
+          swingAroundPivot(legR, 0.3, -swing * limbAmp);
+          swingShoeWithLeg(shoeL, legL, 0.3, swing * limbAmp);
+          swingShoeWithLeg(shoeR, legR, 0.3, -swing * limbAmp);
+
+          if (head) {
+            head.obj.rotation.set(head.restRot.x, head.restRot.y - swing * 0.08, head.restRot.z);
+          }
+          if (body) {
+            body.obj.rotation.set(body.restRot.x, body.restRot.y + swing * 0.1, body.restRot.z);
+          }
+          if (antL && antR) {
+            antL.obj.rotation.x = antL.restRot.x + Math.sin(phase * 1.4) * 0.2;
+            antR.obj.rotation.x = antR.restRot.x - Math.sin(phase * 1.4) * 0.2;
+          }
         } else if (state === 'jump' || state === 'joy') {
           mountGroup.position.y =
-            baseMountY + (state === 'joy' ? Math.max(0, Math.sin(phase)) * 0.12 : 0);
+            baseMountY + (state === 'joy' ? Math.max(0, swing) * 0.12 : 0);
           mountGroup.rotation.z = 0;
           mountGroup.rotation.y = baseForwardRotY;
+
+          swingAroundPivot(armL, 0.3, -1.65, -0.25);
+          swingAroundPivot(armR, 0.3, -1.65, 0.25);
+          swingAroundPivot(legL, 0.3, -0.45);
+          swingAroundPivot(legR, 0.3, 0.35);
+          swingShoeWithLeg(shoeL, legL, 0.3, -0.45);
+          swingShoeWithLeg(shoeR, legR, 0.3, 0.35);
         } else if (state === 'skate') {
           mountGroup.position.y = baseMountY + Math.sin(phase * 0.7) * 0.024;
           mountGroup.rotation.z = Math.sin(phase * 0.6) * 0.035;
           mountGroup.rotation.y = baseForwardRotY;
+
+          swingAroundPivot(armL, 0.3, 0.2, -0.65);
+          swingAroundPivot(armR, 0.3, -0.2, 0.65);
+          swingAroundPivot(legL, 0.3, -0.18);
+          swingAroundPivot(legR, 0.3, 0.18);
+          swingShoeWithLeg(shoeL, legL, 0.3, -0.18);
+          swingShoeWithLeg(shoeR, legR, 0.3, 0.18);
         } else if (state === 'slide') {
           mountGroup.position.y = baseMountY;
           mountGroup.rotation.z = 0;
           mountGroup.rotation.y = baseForwardRotY;
-        } else if (state === 'dance' || state === 'wave') {
-          mountGroup.position.y = baseMountY + Math.abs(Math.sin(phase)) * 0.04;
-          mountGroup.rotation.z = Math.sin(phase * 0.5) * 0.07;
+
+          swingAroundPivot(armL, 0.3, 0.4, -0.75);
+          swingAroundPivot(armR, 0.3, 0.4, 0.75);
+          swingAroundPivot(legL, 0.3, 0.65);
+          swingAroundPivot(legR, 0.3, -0.2);
+          swingShoeWithLeg(shoeL, legL, 0.3, 0.65);
+          swingShoeWithLeg(shoeR, legR, 0.3, -0.2);
+        } else if (state === 'wave') {
+          mountGroup.position.y = baseMountY + Math.abs(swing) * 0.03;
+          mountGroup.rotation.z = 0;
           mountGroup.rotation.y = baseForwardRotY + Math.sin(phase * 0.5) * 0.12;
+
+          swingAroundPivot(armL, 0.3, 0.06, -0.12);
+          swingAroundPivot(armR, 0.3, -2.15, 0.35 + Math.sin(phase * 2.2) * 0.25);
+          swingAroundPivot(legL, 0.3, 0);
+          swingAroundPivot(legR, 0.3, 0);
+          swingShoeWithLeg(shoeL, legL, 0.3, 0);
+          swingShoeWithLeg(shoeR, legR, 0.3, 0);
+        } else if (state === 'dance') {
+          mountGroup.position.y = baseMountY + Math.abs(swing) * 0.05;
+          mountGroup.rotation.z = Math.sin(phase * 0.5) * 0.07;
+          mountGroup.rotation.y = baseForwardRotY + Math.sin(phase * 0.5) * 0.14;
+
+          swingAroundPivot(armL, 0.3, -1.0 + swing * 0.5, -0.35);
+          swingAroundPivot(armR, 0.3, -1.0 - swing * 0.5, 0.35);
+          swingAroundPivot(legL, 0.3, swing * 0.25);
+          swingAroundPivot(legR, 0.3, -swing * 0.25);
+          swingShoeWithLeg(shoeL, legL, 0.3, swing * 0.25);
+          swingShoeWithLeg(shoeR, legR, 0.3, -swing * 0.25);
         } else {
+          // idle
           mountGroup.position.y = baseMountY + (Math.sin(phase * 0.8) * 0.5 + 0.5) * 0.016;
           mountGroup.rotation.z = 0;
-          mountGroup.rotation.y = baseForwardRotY + Math.sin(phase * 0.4) * 0.05;
+          mountGroup.rotation.y = baseForwardRotY + Math.sin(phase * 0.4) * 0.06;
+
+          swingAroundPivot(armL, 0.3, Math.sin(phase * 0.8) * 0.06, -0.1);
+          swingAroundPivot(armR, 0.3, -Math.sin(phase * 0.8) * 0.06, 0.1);
+          swingAroundPivot(legL, 0.3, 0);
+          swingAroundPivot(legR, 0.3, 0);
+          swingShoeWithLeg(shoeL, legL, 0.3, 0);
+          swingShoeWithLeg(shoeR, legR, 0.3, 0);
         }
       },
       dispose: () => {
@@ -712,118 +1052,149 @@ export function attachGlbToCharacterRig(
 
 /**
  * Merkezi Karakter Yükleyicisi:
- * 1) varlıklar/ (ve ./varlıklar/) klasöründen 01_hakan.glb ... 22_esra.glb dosyalarını GLTFLoader ile arar.
- * 2) Dosya bulunamazsa veya yüklenemezse hata verip oyunu durdurmaz;
- *    mevcut kod içi (procedural) karakter rig'ini yedek (fallback) olarak döndürür.
- * 3) Yüklenen .glb modeline ortak scale, zemin hizası, koşu yönü ve koşu/zıplama hareketlerini uygular.
+ * 1) ./models/characters/manifest.json ve ./modeller/karakter/manifest.json yollarından
+ *    ("characters", "karakterler", "files", "dosyalar") anahtarlarını okur.
+ * 2) .glb dosyasını GLTFLoader ile yükler; bulunamazsa veya hata verirse oyunu durdurmaz,
+ *    mevcut kod içi karakteri yedek (fallback) olarak döndürür ve başarısızlık nedenini raporlar.
  */
 export async function loadCharacter(
   charId: CharacterId,
   options?: LoadCharacterOptions,
 ): Promise<CharacterLoadResult> {
+  const charMeta = CHARACTERS.find((c) => c.id === charId);
+  const charName = charMeta?.name ?? charId;
   const textures = options?.textures ?? getOrCreateSharedTextures();
   const fallbackRig =
     options?.targetRig ?? buildCharacterById(charId, textures);
 
+  const attemptedUrls: string[] = [];
+
   try {
-    const resolved = await resolveCharacterGlbSource(charId, options);
+    const resolution = await resolveCharacterGlbSource(charId, options);
+    const { resolved, manifestUrl, diagnostic } = resolution;
+
     if (!resolved || options?.shouldAbort?.()) {
       return {
         charId,
+        charName,
         source: 'procedural_fallback',
         rig: fallbackRig,
         modelUrl: null,
+        manifestUrl,
         clipCount: 0,
+        reason: diagnostic,
+        attemptedUrls,
       };
     }
 
     const loader = getOrCreateGltfLoader(options?.gltfLoader);
-    let gltf: GLTF | null = null;
+    const activeFetch =
+      options?.fetchFn ??
+      (typeof globalThis.fetch === 'function' ? globalThis.fetch : undefined);
 
-    if (options?.gltfLoader?.loadAsync && !options?.fetchFn) {
-      gltf = await loader.loadAsync!(resolved.url);
-    } else {
-      const activeFetch =
-        options?.fetchFn ??
-        (typeof globalThis.fetch === 'function' ? globalThis.fetch : undefined);
-      if (!activeFetch) {
-        return {
-          charId,
-          source: 'procedural_fallback',
-          rig: fallbackRig,
-          modelUrl: null,
-          clipCount: 0,
-        };
+    const failureReasons: string[] = [];
+
+    for (const candidateUrl of resolved.urls) {
+      if (options?.shouldAbort?.()) break;
+      attemptedUrls.push(candidateUrl);
+
+      let gltf: GLTF | null = null;
+      try {
+        if (options?.gltfLoader?.loadAsync && !options?.fetchFn) {
+          gltf = await loader.loadAsync!(candidateUrl);
+        } else if (activeFetch) {
+          const response = await activeFetch(candidateUrl);
+          if (!response.ok) {
+            failureReasons.push(`HTTP ${response.status} (${candidateUrl})`);
+            continue;
+          }
+
+          const contentType = response.headers?.get('content-type') ?? '';
+          const buffer = await response.arrayBuffer();
+          const check = isValidGlbOrGltfBuffer(buffer, contentType);
+          if (!check.ok) {
+            failureReasons.push(`${check.error} (${candidateUrl})`);
+            continue;
+          }
+
+          const basePath = candidateUrl.slice(0, candidateUrl.lastIndexOf('/') + 1);
+          gltf = await loader.parseAsync(buffer, basePath);
+        } else {
+          failureReasons.push(`Fetch mevcut değil (${candidateUrl})`);
+          continue;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        failureReasons.push(`GLTFLoader hatası (${candidateUrl}): ${msg}`);
+        continue;
       }
 
-      const response = await activeFetch(resolved.url);
-      if (!response.ok) {
-        return {
-          charId,
-          source: 'procedural_fallback',
-          rig: fallbackRig,
-          modelUrl: null,
-          clipCount: 0,
-        };
+      if (!gltf || !gltf.scene || options?.shouldAbort?.()) {
+        if (gltf?.scene) disposeObjectTree(gltf.scene);
+        failureReasons.push(`Boş GLTF sahnesi (${candidateUrl})`);
+        continue;
       }
 
-      const contentType = response.headers?.get('content-type') ?? '';
-      const buffer = await response.arrayBuffer();
-      if (!isValidGlbOrGltfBuffer(buffer, contentType)) {
+      try {
+        const controller = attachGlbToCharacterRig(
+          fallbackRig,
+          gltf.scene,
+          gltf.animations ?? [],
+          candidateUrl,
+          {
+            ...resolved.configOverrides,
+            ...options?.normalization,
+          },
+        );
+
         return {
           charId,
-          source: 'procedural_fallback',
+          charName,
+          source: 'glb',
           rig: fallbackRig,
-          modelUrl: null,
-          clipCount: 0,
+          modelUrl: candidateUrl,
+          manifestUrl,
+          clipCount: controller.clipCount,
+          reason: `${charName}: ${candidateUrl} yüklendi`,
+          attemptedUrls,
         };
+      } catch (err) {
+        disposeObjectTree(gltf.scene);
+        const msg = err instanceof Error ? err.message : String(err);
+        failureReasons.push(`Normalize hatası (${candidateUrl}): ${msg}`);
       }
-
-      const basePath = resolved.url.slice(0, resolved.url.lastIndexOf('/') + 1);
-      gltf = await loader.parseAsync(buffer, basePath);
     }
-
-    if (!gltf || !gltf.scene || options?.shouldAbort?.()) {
-      if (gltf?.scene) disposeObjectTree(gltf.scene);
-      return {
-        charId,
-        source: 'procedural_fallback',
-        rig: fallbackRig,
-        modelUrl: null,
-        clipCount: 0,
-      };
-    }
-
-    const controller = attachGlbToCharacterRig(
-      fallbackRig,
-      gltf.scene,
-      gltf.animations ?? [],
-      resolved.url,
-      {
-        ...resolved.configOverrides,
-        ...options?.normalization,
-      },
-    );
 
     return {
       charId,
-      source: 'glb',
-      rig: fallbackRig,
-      modelUrl: resolved.url,
-      clipCount: controller.clipCount,
-    };
-  } catch {
-    // .glb dosyası yoksa, 404 dönerse veya yüklenemezse sessizce kod içi karakteri kullan
-    return {
-      charId,
+      charName,
       source: 'procedural_fallback',
       rig: fallbackRig,
       modelUrl: null,
+      manifestUrl,
       clipCount: 0,
+      reason:
+        failureReasons.length > 0
+          ? failureReasons.join(' | ')
+          : diagnostic,
+      attemptedUrls,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      charId,
+      charName,
+      source: 'procedural_fallback',
+      rig: fallbackRig,
+      modelUrl: null,
+      manifestUrl: null,
+      clipCount: 0,
+      reason: `Beklenmeyen yükleme hatası: ${msg}`,
+      attemptedUrls,
     };
   }
 }
 
 export function clearCharacterLoaderCaches(): void {
-  cachedManifestPromise = null;
+  cachedManifestLookupPromise = null;
 }

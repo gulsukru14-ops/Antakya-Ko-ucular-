@@ -985,11 +985,14 @@ test('buildCharacterById builds unified standard skeleton and animates all 22 ch
   assert.ok(fallbackRig.root && fallbackRig.visual && fallbackRig.torso);
 });
 
-test('loadCharacter(charId) resolves varlıklar/ 01_hakan.glb..22_esra.glb via GLTFLoader with procedural fallback and unified normalization & run/jump motion', async () => {
+test('loadCharacter(charId) resolves manifest & .glb models with Turkish/English keys, diagnostics, orientation auto-detect, and articulated motion', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
   const THREE = await import('three');
   const { applyStandardCharacterMotionPose } = await import('./characterFactory');
   const {
     CHARACTER_GLB_FILENAMES,
+    MANIFEST_SEARCH_CANDIDATES,
     STANDARD_CHARACTER_GLB_CONFIG,
     clearCharacterLoaderCaches,
     getCharacterGlbCandidateFiles,
@@ -1000,12 +1003,31 @@ test('loadCharacter(charId) resolves varlıklar/ 01_hakan.glb..22_esra.glb via G
 
   clearCharacterLoaderCaches();
 
-  // 1. All 22 characters map to unique numbered files (01_hakan.glb ... 22_esra.glb)
+  // 1. All 22 characters map to unique numbered files and manifest candidates cover expected paths
   assert.equal(CHARACTER_GLB_FILENAMES.hakan, '01_hakan.glb');
   assert.equal(CHARACTER_GLB_FILENAMES.esra, '22_esra.glb');
   assert.equal(new Set(Object.values(CHARACTER_GLB_FILENAMES)).size, 22);
   assert.deepEqual(getCharacterGlbCandidateFiles('hakan'), ['01_hakan.glb', 'hakan.glb']);
   assert.deepEqual(getCharacterGlbCandidateFiles('esra'), ['22_esra.glb', 'esra.glb']);
+  assert.deepEqual(
+    MANIFEST_SEARCH_CANDIDATES.map((c) => c.manifestUrl),
+    [
+      './models/characters/manifest.json',
+      './modeller/karakter/manifest.json',
+      './modeller/karakterler/manifest.json',
+      './varlıklar/manifest.json',
+    ],
+  );
+
+  // Verify real public/models/characters/manifest.json & 01_hakan.glb bundled assets on disk
+  const publicManifestPath = path.join(process.cwd(), 'public', 'models', 'characters', 'manifest.json');
+  assert.equal(fs.existsSync(publicManifestPath), true);
+  const diskManifest = JSON.parse(fs.readFileSync(publicManifestPath, 'utf8'));
+  assert.ok(diskManifest.characters && diskManifest.karakterler);
+  assert.ok(Array.isArray(diskManifest.files) && Array.isArray(diskManifest.dosyalar));
+  const diskGlbPath = path.join(process.cwd(), 'public', 'models', 'characters', '01_hakan.glb');
+  const diskGlbHead = fs.readFileSync(diskGlbPath).subarray(0, 4).toString('ascii');
+  assert.equal(diskGlbHead, 'glTF');
 
   const farukCandidates = getCharacterGlbCandidateNames('hamdi');
   assert.equal(farukCandidates.includes('hamdi'), true);
@@ -1049,16 +1071,17 @@ test('loadCharacter(charId) resolves varlıklar/ 01_hakan.glb..22_esra.glb via G
     },
   ) as unknown as import('./textures').ProceduralTexturePack;
 
-  // 2. Empty manifest -> immediate procedural fallback with zero throws
+  // 2. Empty manifest -> immediate procedural fallback with diagnostic reason
   const noGlbRes = await loadCharacter('furkan', {
     textures: mockTextures,
     manifestOverride: { characters: {}, files: [] },
   });
   assert.equal(noGlbRes.source, 'procedural_fallback');
   assert.equal(noGlbRes.modelUrl, null);
+  assert.match(noGlbRes.reason, /furkan/i);
   assert.ok(noGlbRes.rig.visual.children.length > 0);
 
-  // 3. 404 or Vite HTML fallback response -> safe procedural fallback without stopping game
+  // 3. 404 or Vite HTML fallback response -> safe procedural fallback + exact failure reason & attemptedUrls
   const probedUrls: string[] = [];
   const htmlFallbackRes = await loadCharacter('hakan', {
     textures: mockTextures,
@@ -1073,13 +1096,34 @@ test('loadCharacter(charId) resolves varlıklar/ 01_hakan.glb..22_esra.glb via G
     }) as unknown as typeof fetch,
   });
   assert.equal(htmlFallbackRes.source, 'procedural_fallback');
-  assert.equal(probedUrls[0], './varlıklar/01_hakan.glb');
+  assert.equal(probedUrls[0], './models/characters/01_hakan.glb');
+  assert.equal(htmlFallbackRes.attemptedUrls[0], './models/characters/01_hakan.glb');
+  assert.match(htmlFallbackRes.reason, /HTML döndü/i);
 
-  // 4. Valid GLB payload from varlıklar/ (01_hakan.glb & 22_esra.glb) -> central scale, ground alignment, orientation, and animation
+  // 4. GLTFLoader parse failure -> preserves exact loader error in reason & keeps procedural fallback
   const validGlbBytes = new Uint8Array([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0, 12, 0, 0, 0]).buffer;
+  const loaderFailRes = await loadCharacter('mustafa', {
+    textures: mockTextures,
+    manifestOverride: {
+      karakterler: { mustafa: '09_mustafa.glb' },
+    },
+    fetchFn: (async () =>
+      new Response(validGlbBytes, {
+        status: 200,
+        headers: { 'content-type': 'model/gltf-binary' },
+      })) as unknown as typeof fetch,
+    gltfLoader: {
+      parseAsync: async () => {
+        throw new Error('Malformed GLB chunk');
+      },
+    },
+  });
+  assert.equal(loaderFailRes.source, 'procedural_fallback');
+  assert.match(loaderFailRes.reason, /GLTFLoader hatası.*09_mustafa\.glb.*Malformed GLB chunk/);
+
+  // 5. Valid GLB payload via Turkish 'dosyalar' key -> central scale, ground alignment, orientation, and clip animation
   const mockScene = new THREE.Group();
   mockScene.name = 'CustomModelRoot';
-  // Deliberately off-center, unscaled (height = 4.0m), floating at Y = 2.5..6.5
   const bodyMesh = new THREE.Mesh(
     new THREE.BoxGeometry(1.2, 4.0, 0.8),
     new THREE.MeshStandardMaterial({ color: 0xff5500 }),
@@ -1096,7 +1140,7 @@ test('loadCharacter(charId) resolves varlıklar/ 01_hakan.glb..22_esra.glb via G
   const glbRes = await loadCharacter('esra', {
     textures: mockTextures,
     manifestOverride: {
-      files: ['01_hakan.glb', '22_esra.glb'],
+      dosyalar: ['01_hakan.glb', '22_esra.glb'],
     },
     fetchFn: (async () =>
       new Response(validGlbBytes, {
@@ -1118,7 +1162,7 @@ test('loadCharacter(charId) resolves varlıklar/ 01_hakan.glb..22_esra.glb via G
   });
 
   assert.equal(glbRes.source, 'glb');
-  assert.equal(glbRes.modelUrl, './varlıklar/22_esra.glb');
+  assert.equal(glbRes.modelUrl, './models/characters/22_esra.glb');
   assert.equal(glbRes.clipCount, 2);
   assert.ok(glbRes.rig.externalModel?.active);
   assert.equal(
@@ -1129,7 +1173,6 @@ test('loadCharacter(charId) resolves varlıklar/ 01_hakan.glb..22_esra.glb via G
     true,
   );
 
-  // Check normalized scale & floor alignment (min.y === 0, height === 1.84, centered X/Z)
   glbRes.rig.visual.updateMatrixWorld(true);
   const normalizedBox = new THREE.Box3().setFromObject(glbRes.rig.externalModel!.mountGroup);
   const normalizedSize = normalizedBox.getSize(new THREE.Vector3());
@@ -1142,7 +1185,6 @@ test('loadCharacter(charId) resolves varlıklar/ 01_hakan.glb..22_esra.glb via G
   assert.equal(Math.abs(normalizedCenter.x) < 0.01, true);
   assert.equal(Math.abs(normalizedCenter.z) < 0.01, true);
 
-  // Run & jump pose transitions cleanly with animated GLB controller
   const shadow = new THREE.Mesh(
     new THREE.PlaneGeometry(1, 1),
     new THREE.MeshBasicMaterial(),
@@ -1173,18 +1215,33 @@ test('loadCharacter(charId) resolves varlıklar/ 01_hakan.glb..22_esra.glb via G
   }
   glbRes.rig.externalModel!.dispose();
 
-  // 5. Static GLB (0 animation clips) still receives run/jump stride motion
-  const staticScene = new THREE.Group();
-  staticScene.add(
-    new THREE.Mesh(
-      new THREE.BoxGeometry(0.7, 2.0, 0.5),
+  // 6. Articulated static GLB (-Z facing via Beard/Shoe_L cues, 0 clips) keeps forwardRotationY=0 & swings Arm_L/Leg_L/Shoe_L
+  const articulatedScene = new THREE.Group();
+  const makeNode = (name: string, x: number, y: number, z: number, sx = 0.2, sy = 0.6, sz = 0.2) => {
+    const m = new THREE.Mesh(
+      new THREE.BoxGeometry(sx, sy, sz),
       new THREE.MeshStandardMaterial({ color: 0x3b82f6 }),
-    ),
-  );
+    );
+    m.name = name;
+    m.position.set(x, y, z);
+    articulatedScene.add(m);
+    return m;
+  };
+  makeNode('Body', 0, 1.0, 0, 0.5, 0.7, 0.3);
+  makeNode('Head', 0, 1.6, 0, 0.36, 0.36, 0.36);
+  makeNode('Beard', 0, 1.48, -0.22, 0.2, 0.14, 0.06);
+  makeNode('HairBack', 0, 1.56, 0.26, 0.3, 0.3, 0.1);
+  const armL = makeNode('Arm_L', -0.35, 1.0, 0);
+  makeNode('Arm_R', 0.35, 1.0, 0);
+  const legL = makeNode('Leg_L', -0.14, 0.36, 0);
+  makeNode('Leg_R', 0.14, 0.36, 0);
+  const shoeL = makeNode('Shoe_L', -0.14, 0.06, -0.04, 0.16, 0.1, 0.24);
+  makeNode('Shoe_R', 0.14, 0.06, -0.04, 0.16, 0.1, 0.24);
+
   const staticGlbRes = await loadCharacter('hakan', {
     textures: mockTextures,
     manifestOverride: {
-      files: ['01_hakan.glb'],
+      karakterler: { hakan: '01_hakan.glb' },
     },
     fetchFn: (async () =>
       new Response(validGlbBytes, {
@@ -1194,8 +1251,8 @@ test('loadCharacter(charId) resolves varlıklar/ 01_hakan.glb..22_esra.glb via G
     gltfLoader: {
       parseAsync: async () =>
         ({
-          scene: staticScene,
-          scenes: [staticScene],
+          scene: articulatedScene,
+          scenes: [articulatedScene],
           animations: [],
           cameras: [],
           asset: { version: '2.0' },
@@ -1205,8 +1262,9 @@ test('loadCharacter(charId) resolves varlıklar/ 01_hakan.glb..22_esra.glb via G
     },
   });
   assert.equal(staticGlbRes.source, 'glb');
-  assert.equal(staticGlbRes.modelUrl, './varlıklar/01_hakan.glb');
+  assert.equal(staticGlbRes.modelUrl, './models/characters/01_hakan.glb');
   assert.equal(staticGlbRes.clipCount, 0);
+  assert.equal(Math.abs(staticGlbRes.rig.externalModel!.mountGroup.rotation.y) < 0.0001, true);
 
   applyStandardCharacterMotionPose(staticGlbRes.rig, {
     playerX: 0,
@@ -1228,9 +1286,11 @@ test('loadCharacter(charId) resolves varlıklar/ 01_hakan.glb..22_esra.glb via G
     isPlaying: true,
     magnetActive: false,
     shadowMesh: shadow,
-    dt: 0.05,
+    dt: 0.08,
   });
-  assert.ok(staticGlbRes.rig.externalModel!.mountGroup.position.y >= 0);
+  assert.ok(Math.abs(armL.rotation.x) > 0.05);
+  assert.ok(Math.abs(legL.rotation.x) > 0.05);
+  assert.ok(Math.abs(shoeL.rotation.x) > 0.05);
   staticGlbRes.rig.externalModel!.dispose();
 });
 

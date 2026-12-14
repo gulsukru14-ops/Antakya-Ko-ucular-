@@ -13,8 +13,8 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
-      // Copies src/assets into dist/ and mirrors the complete production bundle into www/
-      // for Capacitor Android WebView packaging.
+      // Copies src/assets and preserves any pre-existing www model assets (models/, modeller/, varlıklar/)
+      // into dist/ before mirroring the complete production bundle into www/ for Capacitor packaging.
       {
         name: 'copy-unbundled-src-assets-and-sync-www',
         apply: 'build',
@@ -29,6 +29,20 @@ export default defineConfig(() => {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
           const wwwDir = path.resolve(import.meta.dirname, 'www');
+          const preservedFolders = ['models', 'modeller', 'varlıklar', 'varliklar'];
+          for (const folder of preservedFolders) {
+            const wwwFolder = path.join(wwwDir, folder);
+            const distFolder = path.join(distDir, folder);
+            if (fs.existsSync(distDir) && fs.existsSync(wwwFolder)) {
+              // Copy any repo-committed .glb/manifest files from www/ into dist/ without
+              // clobbering newer files already copied from public/.
+              fs.cpSync(wwwFolder, distFolder, {
+                recursive: true,
+                force: false,
+                errorOnExist: false,
+              });
+            }
+          }
           if (fs.existsSync(distDir)) {
             fs.rmSync(wwwDir, {recursive: true, force: true});
             fs.cpSync(distDir, wwwDir, {recursive: true, force: true});

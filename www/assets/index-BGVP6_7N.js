@@ -65590,27 +65590,56 @@ function getRegionSignTexture(pack, region) {
 	return region === "antakya" ? pack.signAntakyaTex : pack.signIskenderunTex;
 }
 // src/game/characterLoader.ts
-var CHARACTER_VARLIKLAR_DIR = "varlıklar/";
-var CHARACTER_MANIFEST_URL = "./varlıklar/manifest.json";
+/** Standart manifest arama sırası (web/APK köküne göre göreli yollar; 'www/' öneki kullanılmaz) */
+var MANIFEST_SEARCH_CANDIDATES = [
+	{
+		manifestUrl: "./models/characters/manifest.json",
+		modelBaseDirs: [
+			"./models/characters/",
+			"./modeller/karakterler/",
+			"./varlıklar/"
+		]
+	},
+	{
+		manifestUrl: "./modeller/karakter/manifest.json",
+		modelBaseDirs: [
+			"./modeller/karakterler/",
+			"./modeller/karakter/",
+			"./models/characters/"
+		]
+	},
+	{
+		manifestUrl: "./modeller/karakterler/manifest.json",
+		modelBaseDirs: ["./modeller/karakterler/", "./models/characters/"]
+	},
+	{
+		manifestUrl: "./varlıklar/manifest.json",
+		modelBaseDirs: [
+			"./varlıklar/",
+			"./models/characters/",
+			"./modeller/karakterler/"
+		]
+	}
+];
+MANIFEST_SEARCH_CANDIDATES[0].manifestUrl;
 /**
-* 22 karakter için varlıklar/ klasöründeki standart numaralı .glb dosya adları
-* (01_hakan.glb ... 22_esra.glb).
+* 22 karakter için standart numaralı .glb dosya adları (01_hakan.glb ... 22_esra.glb).
 */
 var CHARACTER_GLB_FILENAMES = {
 	hakan: "01_hakan.glb",
 	furkan: "02_furkan.glb",
 	hamdi: "03_avci_bocek_faruk.glb",
-	busra: "04_busra.glb",
-	mustafa: "05_mustafa.glb",
-	rumeysa: "06_rumeysa.glb",
-	zeynep: "07_zeynep.glb",
-	hatice: "08_hatice.glb",
-	mehmet: "09_mehmet.glb",
-	emre: "10_emre.glb",
-	elif: "11_elif.glb",
-	burak: "12_burak.glb",
+	busra: "10_busra.glb",
+	mustafa: "09_mustafa.glb",
+	rumeysa: "11_rumeysa.glb",
+	zeynep: "12_zeynep.glb",
+	hatice: "13_hatice.glb",
+	mehmet: "05_mehmet.glb",
+	emre: "07_emre.glb",
+	elif: "18_elif.glb",
+	burak: "17_burak.glb",
 	melis: "13_melis.glb",
-	kerem: "14_kerem.glb",
+	kerem: "21_kerem.glb",
 	cemre: "15_cemre.glb",
 	can: "16_can.glb",
 	ece: "17_ece.glb",
@@ -65629,13 +65658,16 @@ var STANDARD_CHARACTER_GLB_CONFIG = {
 };
 var cachedFallbackTextures = null;
 var sharedGltfLoader = null;
-var cachedManifestPromise = null;
+var cachedManifestLookupPromise = null;
 /**
-* Vite derleme zamanı /varlıklar/*.glb, /varliklar/*.glb ve /models/characters/*.glb taraması.
-* Klasörlerde .glb yoksa boş nesne döner; Node test ortamında güvenle {} döner.
+* Vite derleme zamanı .glb taraması (/models/characters, /modeller/karakterler, /varlıklar).
+* Node test ortamında güvenle {} döner.
 */
 function getBundledCharacterGlbLoaders() {
 	const merged = {};
+	try {
+		Object.assign(merged, /* #__PURE__ */ Object.assign({}));
+	} catch {}
 	try {
 		Object.assign(merged, /* #__PURE__ */ Object.assign({}));
 	} catch {}
@@ -65651,8 +65683,7 @@ function normalizeTurkishSlug(value, separator = "_") {
 	return value.replace(/Ç/g, "c").replace(/ç/g, "c").replace(/Ğ/g, "g").replace(/ğ/g, "g").replace(/İ/g, "i").replace(/I/g, "i").replace(/ı/g, "i").replace(/Ö/g, "o").replace(/ö/g, "o").replace(/Ş/g, "s").replace(/ş/g, "s").replace(/Ü/g, "u").replace(/ü/g, "u").toLowerCase().trim().replace(/[^a-z0-9]+/g, separator).replace(new RegExp(`^${separator}+|${separator}+$`, "g"), "");
 }
 /**
-* Karakter ID ve görünen adına göre varlıklar/ içinde aranacak olası kök isimleri.
-* Örn: 'hamdi' (Avcı Böcek Faruk) -> ['hamdi', 'avci_bocek_faruk', 'avci-bocek-faruk', 'faruk']
+* Karakter ID ve görünen adına göre aranacak olası kök isimleri.
 */
 function getCharacterGlbCandidateNames(charId) {
 	const char = CHARACTERS.find((c) => c.id === charId);
@@ -65677,37 +65708,88 @@ function getOrCreateGltfLoader(custom) {
 	if (!sharedGltfLoader) sharedGltfLoader = new GLTFLoader();
 	return sharedGltfLoader;
 }
+function manifestHasEntries(manifest) {
+	if (!manifest) return false;
+	const charCount = Object.keys(manifest.characters ?? {}).length + Object.keys(manifest.karakterler ?? {}).length;
+	const fileCount = (Array.isArray(manifest.files) ? manifest.files.length : 0) + (Array.isArray(manifest.dosyalar) ? manifest.dosyalar.length : 0);
+	return charCount > 0 || fileCount > 0;
+}
 async function fetchManifestAt(activeFetch, url) {
 	try {
 		var _res$headers;
 		const res = await activeFetch(url, { cache: "no-cache" });
-		if (!res.ok) return null;
-		if ((((_res$headers = res.headers) === null || _res$headers === void 0 ? void 0 : _res$headers.get("content-type")) ?? "").toLowerCase().includes("text/html")) return null;
+		if (!res.ok) return {
+			manifest: null,
+			error: `${url}: HTTP ${res.status}`
+		};
+		if ((((_res$headers = res.headers) === null || _res$headers === void 0 ? void 0 : _res$headers.get("content-type")) ?? "").toLowerCase().includes("text/html")) return {
+			manifest: null,
+			error: `${url}: HTML döndü (404 yedeği)`
+		};
 		const data = await res.json();
-		if (!data || typeof data !== "object") return null;
-		return data;
-	} catch {
-		return null;
+		if (!data || typeof data !== "object") return {
+			manifest: null,
+			error: `${url}: Geçersiz JSON`
+		};
+		return { manifest: data };
+	} catch (err) {
+		return {
+			manifest: null,
+			error: `${url}: ${err instanceof Error ? err.message : String(err)}`
+		};
 	}
 }
 async function loadCharacterManifest(fetchFn, manifestOverride) {
-	if (manifestOverride !== void 0) return manifestOverride ? {
-		manifest: manifestOverride,
-		baseDir: CHARACTER_VARLIKLAR_DIR
-	} : null;
+	if (manifestOverride !== void 0) {
+		if (!manifestOverride) return {
+			manifest: null,
+			manifestUrl: null,
+			modelBaseDirs: MANIFEST_SEARCH_CANDIDATES[0].modelBaseDirs,
+			diagnostic: "Manifest devre dışı (manifestOverride: null)"
+		};
+		return {
+			manifest: manifestOverride,
+			manifestUrl: "manifestOverride",
+			modelBaseDirs: MANIFEST_SEARCH_CANDIDATES[0].modelBaseDirs,
+			diagnostic: "Manifest bellekten okundu"
+		};
+	}
 	const activeFetch = fetchFn ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : void 0);
-	if (!activeFetch || typeof window === "undefined") return null;
-	if (!cachedManifestPromise) cachedManifestPromise = (async () => {
-		const primary = await fetchManifestAt(activeFetch, CHARACTER_MANIFEST_URL);
-		if (primary && (primary.characters && Object.keys(primary.characters).length > 0 || Array.isArray(primary.files) && primary.files.length > 0)) return primary;
-		return await fetchManifestAt(activeFetch, "./models/characters/manifest.json") ?? primary;
-	})();
-	const resolved = await cachedManifestPromise;
-	if (!resolved) return null;
-	return {
-		manifest: resolved,
-		baseDir: CHARACTER_VARLIKLAR_DIR
+	if (!activeFetch || typeof window === "undefined") return {
+		manifest: null,
+		manifestUrl: null,
+		modelBaseDirs: MANIFEST_SEARCH_CANDIDATES[0].modelBaseDirs,
+		diagnostic: "Tarayıcı fetch ortamı yok (Node/headless)"
 	};
+	if (!cachedManifestLookupPromise) cachedManifestLookupPromise = (async () => {
+		const errors = [];
+		let emptyManifestResult = null;
+		for (const candidate of MANIFEST_SEARCH_CANDIDATES) {
+			const res = await fetchManifestAt(activeFetch, candidate.manifestUrl);
+			if (res.manifest) {
+				if (manifestHasEntries(res.manifest)) return {
+					manifest: res.manifest,
+					manifestUrl: candidate.manifestUrl,
+					modelBaseDirs: candidate.modelBaseDirs,
+					diagnostic: `Manifest okundu: ${candidate.manifestUrl}`
+				};
+				if (!emptyManifestResult) emptyManifestResult = {
+					manifest: res.manifest,
+					manifestUrl: candidate.manifestUrl,
+					modelBaseDirs: candidate.modelBaseDirs,
+					diagnostic: `Manifest boş (${candidate.manifestUrl})`
+				};
+			} else if (res.error) errors.push(res.error);
+		}
+		if (emptyManifestResult) return emptyManifestResult;
+		return {
+			manifest: null,
+			manifestUrl: null,
+			modelBaseDirs: MANIFEST_SEARCH_CANDIDATES[0].modelBaseDirs,
+			diagnostic: `manifest.json bulunamadı (${errors.join(" | ")})`
+		};
+	})();
+	return cachedManifestLookupPromise;
 }
 function resolveCandidateFromUrlList(charId, entries) {
 	var _CHARACTER_GLB_FILENA;
@@ -65720,20 +65802,21 @@ function resolveCandidateFromUrlList(charId, entries) {
 		if (exactMatch) return exactMatch.url;
 	}
 	for (const cand of candidates) {
+		const candSlug = normalizeTurkishSlug(cand, "_");
 		const match = entries.find((entry) => {
 			const rawBase = (entry.key.replace(/\\/g, "/").split("/").pop() ?? entry.key).toLowerCase();
 			const stemWithExt = normalizeTurkishSlug(rawBase.replace(/\.(glb|gltf)$/i, ""), "_");
 			const stemWithoutPrefix = stemWithExt.replace(/^\d+[_-]?/, "");
-			const candSlug = normalizeTurkishSlug(cand, "_");
 			return stemWithExt === candSlug || stemWithoutPrefix === candSlug || rawBase === `${cand}.glb` || rawBase === `${cand}.gltf`;
 		});
 		if (match) return match.url;
 	}
 	return null;
 }
-function buildPublicAssetUrl(rawFile, defaultBaseDir) {
-	if (rawFile.startsWith("./") || rawFile.startsWith("/") || rawFile.startsWith("http://") || rawFile.startsWith("https://") || rawFile.startsWith("data:")) return rawFile;
-	return `./${defaultBaseDir}${rawFile.endsWith(".glb") || rawFile.endsWith(".gltf") ? rawFile : `${rawFile}.glb`}`;
+function buildPublicAssetUrls(rawFile, baseDirs) {
+	if (rawFile.startsWith("./") || rawFile.startsWith("/") || rawFile.startsWith("http://") || rawFile.startsWith("https://") || rawFile.startsWith("data:")) return [rawFile];
+	const fileName = rawFile.endsWith(".glb") || rawFile.endsWith(".gltf") ? rawFile : `${rawFile}.glb`;
+	return Array.from(new Set(baseDirs.map((dir) => `${dir}${fileName}`)));
 }
 async function resolveCharacterGlbSource(charId, options) {
 	const candidates = getCharacterGlbCandidateNames(charId);
@@ -65746,43 +65829,103 @@ async function resolveCharacterGlbSource(charId, options) {
 		})));
 		if (matchedKey) try {
 			const resolvedUrl = await bundledLoaders[matchedKey]();
-			if (resolvedUrl) return { url: resolvedUrl };
+			if (resolvedUrl) return {
+				resolved: {
+					urls: [resolvedUrl],
+					manifestUrl: "vite-glob"
+				},
+				manifestUrl: "vite-glob",
+				diagnostic: `Vite glob eşleşmesi: ${matchedKey}`
+			};
 		} catch {}
 	}
-	const manifestData = await loadCharacterManifest(options === null || options === void 0 ? void 0 : options.fetchFn, options === null || options === void 0 ? void 0 : options.manifestOverride);
-	if (manifestData) {
-		const { manifest, baseDir } = manifestData;
-		if (manifest.characters) for (const cand of candidates) {
-			const entry = manifest.characters[cand];
+	const { manifest, manifestUrl, modelBaseDirs, diagnostic } = await loadCharacterManifest(options === null || options === void 0 ? void 0 : options.fetchFn, options === null || options === void 0 ? void 0 : options.manifestOverride);
+	if (manifest) {
+		const charMap = {
+			...manifest.karakterler ?? {},
+			...manifest.characters ?? {}
+		};
+		for (const cand of candidates) {
+			const entry = charMap[cand];
 			if (!entry) continue;
-			if (typeof entry === "string") return { url: buildPublicAssetUrl(entry, baseDir) };
-			const rawFile = entry.url ?? entry.file;
+			if (typeof entry === "string") return {
+				resolved: {
+					urls: buildPublicAssetUrls(entry, modelBaseDirs),
+					manifestUrl
+				},
+				manifestUrl,
+				diagnostic: `Manifest kaydı bulundu (${cand} -> ${entry})`
+			};
+			const rawFile = entry.url ?? entry.file ?? entry.dosya;
 			if (rawFile) return {
-				url: buildPublicAssetUrl(rawFile, baseDir),
-				configOverrides: {
-					...typeof entry.targetHeight === "number" ? { targetHeight: entry.targetHeight } : {},
-					...typeof entry.forwardRotationY === "number" ? { forwardRotationY: entry.forwardRotationY } : {}
-				}
+				resolved: {
+					urls: buildPublicAssetUrls(rawFile, modelBaseDirs),
+					manifestUrl,
+					configOverrides: {
+						...typeof entry.targetHeight === "number" ? { targetHeight: entry.targetHeight } : {},
+						...typeof entry.forwardRotationY === "number" ? { forwardRotationY: entry.forwardRotationY } : {}
+					}
+				},
+				manifestUrl,
+				diagnostic: `Manifest nesne kaydı bulundu (${cand} -> ${rawFile})`
 			};
 		}
-		if (Array.isArray(manifest.files) && manifest.files.length > 0) {
-			const matchedFile = resolveCandidateFromUrlList(charId, manifest.files.map((f) => ({
+		const fileList = [...Array.isArray(manifest.files) ? manifest.files : [], ...Array.isArray(manifest.dosyalar) ? manifest.dosyalar : []];
+		if (fileList.length > 0) {
+			const matchedFile = resolveCandidateFromUrlList(charId, fileList.map((f) => ({
 				key: f,
 				url: f
 			})));
-			if (matchedFile) return { url: buildPublicAssetUrl(matchedFile, baseDir) };
+			if (matchedFile) return {
+				resolved: {
+					urls: buildPublicAssetUrls(matchedFile, modelBaseDirs),
+					manifestUrl
+				},
+				manifestUrl,
+				diagnostic: `Manifest dosya listesi eşleşti (${matchedFile})`
+			};
 		}
+		if (!(options === null || options === void 0 ? void 0 : options.probeWithoutManifest)) return {
+			resolved: null,
+			manifestUrl,
+			diagnostic: `${manifestUrl ?? "manifest.json"} içinde "${charId}" için .glb tanımı yok`
+		};
 	}
-	if (options === null || options === void 0 ? void 0 : options.probeWithoutManifest) return { url: `./${CHARACTER_VARLIKLAR_DIR}${CHARACTER_GLB_FILENAMES[charId] ?? `${candidates[0]}.glb`}` };
-	return null;
+	if (options === null || options === void 0 ? void 0 : options.probeWithoutManifest) {
+		const primaryFile = CHARACTER_GLB_FILENAMES[charId] ?? `${candidates[0]}.glb`;
+		const urls = Array.from(/* @__PURE__ */ new Set([...MANIFEST_SEARCH_CANDIDATES[0].modelBaseDirs.map((dir) => `${dir}${primaryFile}`), ...MANIFEST_SEARCH_CANDIDATES[1].modelBaseDirs.map((dir) => `${dir}${primaryFile}`)]));
+		return {
+			resolved: {
+				urls,
+				manifestUrl
+			},
+			manifestUrl,
+			diagnostic: `Doğrudan yol deneniyor: ${urls[0]}`
+		};
+	}
+	return {
+		resolved: null,
+		manifestUrl,
+		diagnostic
+	};
 }
 function isValidGlbOrGltfBuffer(buffer, contentType) {
 	const ct = contentType.toLowerCase();
-	if (ct.includes("text/html") || ct.includes("application/xhtml")) return false;
-	if (buffer.byteLength < 12) return false;
+	if (ct.includes("text/html") || ct.includes("application/xhtml")) return {
+		ok: false,
+		error: "HTML döndü (dosya sunucuda/APK içinde bulunamadı)"
+	};
+	if (buffer.byteLength < 12) return {
+		ok: false,
+		error: `Dosya çok kısa (${buffer.byteLength} bayt)`
+	};
 	const view = new Uint8Array(buffer, 0, 4);
-	if (view[0] === 103 && view[1] === 108 && view[2] === 84 && view[3] === 70) return true;
-	return new TextDecoder().decode(new Uint8Array(buffer, 0, Math.min(32, buffer.byteLength))).trimStart().startsWith("{");
+	if (view[0] === 103 && view[1] === 108 && view[2] === 84 && view[3] === 70) return { ok: true };
+	if (new TextDecoder().decode(new Uint8Array(buffer, 0, Math.min(32, buffer.byteLength))).trimStart().startsWith("{")) return { ok: true };
+	return {
+		ok: false,
+		error: "Geçersiz GLB/GLTF dosya başlığı"
+	};
 }
 function disposeObjectTree(root) {
 	root.traverse((obj) => {
@@ -65806,13 +65949,47 @@ function disposeObjectTree(root) {
 	});
 }
 /**
+* Modelin içindeki yüz/ayakkabı/arka saç düğümlerine bakarak modelin zaten -Z'ye mi
+* yoksa +Z'ye mi baktığını tespit eder.
+*/
+function detectModelForwardRotationY(modelRoot, fallbackRotationY) {
+	for (const name of [
+		"Beard",
+		"HairAcc",
+		"HatBrim",
+		"Glasses",
+		"Shoe_L",
+		"Shoe_R"
+	]) {
+		const obj = modelRoot.getObjectByName(name);
+		if (obj) {
+			if (obj.position.z < -.005) return 0;
+			if (obj.position.z > .005) return Math.PI;
+		}
+	}
+	for (const name of [
+		"HairBack",
+		"Backpack",
+		"Cape"
+	]) {
+		const obj = modelRoot.getObjectByName(name);
+		if (obj) {
+			if (obj.position.z > .005) return 0;
+			if (obj.position.z < -.005) return Math.PI;
+		}
+	}
+	return fallbackRotationY;
+}
+/**
 * Yüklenen her .glb karakter modeline ortak ölçek (scale),
 * ayak tabanı zemin hizası (y = 0) ve koşu yönü (-Z) uygular.
 */
 function normalizeAndOrientGlbModel(modelRoot, overrides) {
+	const forwardRotationY = (overrides === null || overrides === void 0 ? void 0 : overrides.forwardRotationY) !== void 0 ? overrides.forwardRotationY : detectModelForwardRotationY(modelRoot, STANDARD_CHARACTER_GLB_CONFIG.forwardRotationY);
 	const cfg = {
 		...STANDARD_CHARACTER_GLB_CONFIG,
-		...overrides
+		...overrides,
+		forwardRotationY
 	};
 	modelRoot.position.set(0, 0, 0);
 	modelRoot.rotation.set(0, 0, 0);
@@ -65853,15 +66030,56 @@ var CLIP_PATTERN_BY_STATE = {
 	dance: [/dance|groove|dans/i, /idle/i],
 	wave: [/wave|greet|hello|selam/i, /idle/i]
 };
+function captureLimb(root, name) {
+	const obj = root.getObjectByName(name);
+	if (!obj) return null;
+	return {
+		obj,
+		restPos: obj.position.clone(),
+		restRot: obj.rotation.clone()
+	};
+}
+function swingAroundPivot(limb, pivotOffsetY, angleX, angleZ = 0) {
+	if (!limb) return;
+	const pivotY = limb.restPos.y + pivotOffsetY;
+	limb.obj.position.y = pivotY - pivotOffsetY * Math.cos(angleX);
+	limb.obj.position.z = limb.restPos.z - pivotOffsetY * Math.sin(angleX);
+	limb.obj.rotation.set(limb.restRot.x + angleX, limb.restRot.y, limb.restRot.z + angleZ);
+}
+function swingShoeWithLeg(shoe, leg, legPivotOffsetY, angleX) {
+	if (!shoe) return;
+	if (!leg) {
+		shoe.obj.rotation.set(shoe.restRot.x + angleX, shoe.restRot.y, shoe.restRot.z);
+		return;
+	}
+	const pivotY = leg.restPos.y + legPivotOffsetY;
+	const dy = shoe.restPos.y - pivotY;
+	const dz = shoe.restPos.z - leg.restPos.z;
+	const cosA = Math.cos(angleX);
+	const sinA = Math.sin(angleX);
+	shoe.obj.position.y = pivotY + dy * cosA - dz * sinA;
+	shoe.obj.position.z = leg.restPos.z + dy * sinA + dz * cosA;
+	shoe.obj.rotation.set(shoe.restRot.x + angleX, shoe.restRot.y, shoe.restRot.z);
+}
 /**
 * Yüklenen .glb içindeki animasyon kliplerini (varsa) tek merkezden oynatır;
-* klip yoksa modele koşu/zıplama/kaykay hareketine uyumlu prosedürel gövde salınımı uygular.
+* klip yoksa varsa Arm_L/Arm_R/Leg_L/Leg_R/Shoe_L/Shoe_R eklemlerini ve gövdeyi hareketlendirir.
 */
 function createGlbAnimationController(mountGroup, modelRoot, clips, sourceUrl) {
 	const validClips = clips.filter((clip) => clip && clip.tracks && clip.tracks.length > 0);
 	const baseMountY = mountGroup.position.y;
 	const baseForwardRotY = mountGroup.rotation.y;
 	if (validClips.length === 0) {
+		const body = captureLimb(modelRoot, "Body");
+		const head = captureLimb(modelRoot, "Head");
+		const armL = captureLimb(modelRoot, "Arm_L");
+		const armR = captureLimb(modelRoot, "Arm_R");
+		const legL = captureLimb(modelRoot, "Leg_L");
+		const legR = captureLimb(modelRoot, "Leg_R");
+		const shoeL = captureLimb(modelRoot, "Shoe_L");
+		const shoeR = captureLimb(modelRoot, "Shoe_R");
+		const antL = captureLimb(modelRoot, "Ant_L");
+		const antR = captureLimb(modelRoot, "Ant_R");
 		let phase = 0;
 		return {
 			active: true,
@@ -65870,33 +66088,87 @@ function createGlbAnimationController(mountGroup, modelRoot, clips, sourceUrl) {
 			mountGroup,
 			update: (dt, state, timeScale = 1) => {
 				const safeDt = Math.min(Math.max(dt, 0), .1);
-				const pace = state === "run" ? 12.5 : state === "walk" ? 7.2 : state === "dance" ? 6.4 : 3.6;
+				const pace = state === "run" ? 13.5 : state === "walk" ? 7.5 : state === "dance" ? 6.4 : 3.8;
 				phase += safeDt * Math.max(.45, timeScale) * pace;
+				const swing = Math.sin(phase);
 				if (state === "run" || state === "walk") {
 					const amp = state === "run" ? .075 : .045;
-					mountGroup.position.y = baseMountY + Math.abs(Math.sin(phase)) * amp;
-					mountGroup.rotation.z = Math.sin(phase) * (state === "run" ? .055 : .035);
-					mountGroup.rotation.y = baseForwardRotY + Math.sin(phase) * .04;
+					const limbAmp = state === "run" ? .78 : .52;
+					mountGroup.position.y = baseMountY + Math.abs(swing) * amp;
+					mountGroup.rotation.z = swing * (state === "run" ? .045 : .03);
+					mountGroup.rotation.y = baseForwardRotY + swing * .04;
+					swingAroundPivot(armL, .3, -swing * limbAmp, -.08);
+					swingAroundPivot(armR, .3, swing * limbAmp, .08);
+					swingAroundPivot(legL, .3, swing * limbAmp);
+					swingAroundPivot(legR, .3, -swing * limbAmp);
+					swingShoeWithLeg(shoeL, legL, .3, swing * limbAmp);
+					swingShoeWithLeg(shoeR, legR, .3, -swing * limbAmp);
+					if (head) head.obj.rotation.set(head.restRot.x, head.restRot.y - swing * .08, head.restRot.z);
+					if (body) body.obj.rotation.set(body.restRot.x, body.restRot.y + swing * .1, body.restRot.z);
+					if (antL && antR) {
+						antL.obj.rotation.x = antL.restRot.x + Math.sin(phase * 1.4) * .2;
+						antR.obj.rotation.x = antR.restRot.x - Math.sin(phase * 1.4) * .2;
+					}
 				} else if (state === "jump" || state === "joy") {
-					mountGroup.position.y = baseMountY + (state === "joy" ? Math.max(0, Math.sin(phase)) * .12 : 0);
+					mountGroup.position.y = baseMountY + (state === "joy" ? Math.max(0, swing) * .12 : 0);
 					mountGroup.rotation.z = 0;
 					mountGroup.rotation.y = baseForwardRotY;
+					swingAroundPivot(armL, .3, -1.65, -.25);
+					swingAroundPivot(armR, .3, -1.65, .25);
+					swingAroundPivot(legL, .3, -.45);
+					swingAroundPivot(legR, .3, .35);
+					swingShoeWithLeg(shoeL, legL, .3, -.45);
+					swingShoeWithLeg(shoeR, legR, .3, .35);
 				} else if (state === "skate") {
 					mountGroup.position.y = baseMountY + Math.sin(phase * .7) * .024;
 					mountGroup.rotation.z = Math.sin(phase * .6) * .035;
 					mountGroup.rotation.y = baseForwardRotY;
+					swingAroundPivot(armL, .3, .2, -.65);
+					swingAroundPivot(armR, .3, -.2, .65);
+					swingAroundPivot(legL, .3, -.18);
+					swingAroundPivot(legR, .3, .18);
+					swingShoeWithLeg(shoeL, legL, .3, -.18);
+					swingShoeWithLeg(shoeR, legR, .3, .18);
 				} else if (state === "slide") {
 					mountGroup.position.y = baseMountY;
 					mountGroup.rotation.z = 0;
 					mountGroup.rotation.y = baseForwardRotY;
-				} else if (state === "dance" || state === "wave") {
-					mountGroup.position.y = baseMountY + Math.abs(Math.sin(phase)) * .04;
-					mountGroup.rotation.z = Math.sin(phase * .5) * .07;
+					swingAroundPivot(armL, .3, .4, -.75);
+					swingAroundPivot(armR, .3, .4, .75);
+					swingAroundPivot(legL, .3, .65);
+					swingAroundPivot(legR, .3, -.2);
+					swingShoeWithLeg(shoeL, legL, .3, .65);
+					swingShoeWithLeg(shoeR, legR, .3, -.2);
+				} else if (state === "wave") {
+					mountGroup.position.y = baseMountY + Math.abs(swing) * .03;
+					mountGroup.rotation.z = 0;
 					mountGroup.rotation.y = baseForwardRotY + Math.sin(phase * .5) * .12;
+					swingAroundPivot(armL, .3, .06, -.12);
+					swingAroundPivot(armR, .3, -2.15, .35 + Math.sin(phase * 2.2) * .25);
+					swingAroundPivot(legL, .3, 0);
+					swingAroundPivot(legR, .3, 0);
+					swingShoeWithLeg(shoeL, legL, .3, 0);
+					swingShoeWithLeg(shoeR, legR, .3, 0);
+				} else if (state === "dance") {
+					mountGroup.position.y = baseMountY + Math.abs(swing) * .05;
+					mountGroup.rotation.z = Math.sin(phase * .5) * .07;
+					mountGroup.rotation.y = baseForwardRotY + Math.sin(phase * .5) * .14;
+					swingAroundPivot(armL, .3, -1 + swing * .5, -.35);
+					swingAroundPivot(armR, .3, -1 - swing * .5, .35);
+					swingAroundPivot(legL, .3, swing * .25);
+					swingAroundPivot(legR, .3, -swing * .25);
+					swingShoeWithLeg(shoeL, legL, .3, swing * .25);
+					swingShoeWithLeg(shoeR, legR, .3, -swing * .25);
 				} else {
 					mountGroup.position.y = baseMountY + (Math.sin(phase * .8) * .5 + .5) * .016;
 					mountGroup.rotation.z = 0;
-					mountGroup.rotation.y = baseForwardRotY + Math.sin(phase * .4) * .05;
+					mountGroup.rotation.y = baseForwardRotY + Math.sin(phase * .4) * .06;
+					swingAroundPivot(armL, .3, Math.sin(phase * .8) * .06, -.1);
+					swingAroundPivot(armR, .3, -Math.sin(phase * .8) * .06, .1);
+					swingAroundPivot(legL, .3, 0);
+					swingAroundPivot(legR, .3, 0);
+					swingShoeWithLeg(shoeL, legL, .3, 0);
+					swingShoeWithLeg(shoeR, legR, .3, 0);
 				}
 			},
 			dispose: () => {
@@ -65974,85 +66246,115 @@ function attachGlbToCharacterRig(rig, gltfScene, clips, sourceUrl, normalization
 }
 /**
 * Merkezi Karakter Yükleyicisi:
-* 1) varlıklar/ (ve ./varlıklar/) klasöründen 01_hakan.glb ... 22_esra.glb dosyalarını GLTFLoader ile arar.
-* 2) Dosya bulunamazsa veya yüklenemezse hata verip oyunu durdurmaz;
-*    mevcut kod içi (procedural) karakter rig'ini yedek (fallback) olarak döndürür.
-* 3) Yüklenen .glb modeline ortak scale, zemin hizası, koşu yönü ve koşu/zıplama hareketlerini uygular.
+* 1) ./models/characters/manifest.json ve ./modeller/karakter/manifest.json yollarından
+*    ("characters", "karakterler", "files", "dosyalar") anahtarlarını okur.
+* 2) .glb dosyasını GLTFLoader ile yükler; bulunamazsa veya hata verirse oyunu durdurmaz,
+*    mevcut kod içi karakteri yedek (fallback) olarak döndürür ve başarısızlık nedenini raporlar.
 */
 async function loadCharacter(charId, options) {
+	const charMeta = CHARACTERS.find((c) => c.id === charId);
+	const charName = (charMeta === null || charMeta === void 0 ? void 0 : charMeta.name) ?? charId;
 	const textures = (options === null || options === void 0 ? void 0 : options.textures) ?? getOrCreateSharedTextures();
 	const fallbackRig = (options === null || options === void 0 ? void 0 : options.targetRig) ?? buildCharacterById(charId, textures);
+	const attemptedUrls = [];
 	try {
-		var _options$shouldAbort, _options$gltfLoader, _options$shouldAbort2;
-		const resolved = await resolveCharacterGlbSource(charId, options);
+		var _options$shouldAbort;
+		const { resolved, manifestUrl, diagnostic } = await resolveCharacterGlbSource(charId, options);
 		if (!resolved || (options === null || options === void 0 || (_options$shouldAbort = options.shouldAbort) === null || _options$shouldAbort === void 0 ? void 0 : _options$shouldAbort.call(options))) return {
 			charId,
+			charName,
 			source: "procedural_fallback",
 			rig: fallbackRig,
 			modelUrl: null,
-			clipCount: 0
+			manifestUrl,
+			clipCount: 0,
+			reason: diagnostic,
+			attemptedUrls
 		};
 		const loader = getOrCreateGltfLoader(options === null || options === void 0 ? void 0 : options.gltfLoader);
-		let gltf = null;
-		if ((options === null || options === void 0 || (_options$gltfLoader = options.gltfLoader) === null || _options$gltfLoader === void 0 ? void 0 : _options$gltfLoader.loadAsync) && !(options === null || options === void 0 ? void 0 : options.fetchFn)) gltf = await loader.loadAsync(resolved.url);
-		else {
-			var _response$headers;
-			const activeFetch = (options === null || options === void 0 ? void 0 : options.fetchFn) ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : void 0);
-			if (!activeFetch) return {
-				charId,
-				source: "procedural_fallback",
-				rig: fallbackRig,
-				modelUrl: null,
-				clipCount: 0
-			};
-			const response = await activeFetch(resolved.url);
-			if (!response.ok) return {
-				charId,
-				source: "procedural_fallback",
-				rig: fallbackRig,
-				modelUrl: null,
-				clipCount: 0
-			};
-			const contentType = ((_response$headers = response.headers) === null || _response$headers === void 0 ? void 0 : _response$headers.get("content-type")) ?? "";
-			const buffer = await response.arrayBuffer();
-			if (!isValidGlbOrGltfBuffer(buffer, contentType)) return {
-				charId,
-				source: "procedural_fallback",
-				rig: fallbackRig,
-				modelUrl: null,
-				clipCount: 0
-			};
-			const basePath = resolved.url.slice(0, resolved.url.lastIndexOf("/") + 1);
-			gltf = await loader.parseAsync(buffer, basePath);
+		const activeFetch = (options === null || options === void 0 ? void 0 : options.fetchFn) ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : void 0);
+		const failureReasons = [];
+		for (const candidateUrl of resolved.urls) {
+			var _options$shouldAbort2, _options$shouldAbort3;
+			if (options === null || options === void 0 || (_options$shouldAbort2 = options.shouldAbort) === null || _options$shouldAbort2 === void 0 ? void 0 : _options$shouldAbort2.call(options)) break;
+			attemptedUrls.push(candidateUrl);
+			let gltf = null;
+			try {
+				var _options$gltfLoader;
+				if ((options === null || options === void 0 || (_options$gltfLoader = options.gltfLoader) === null || _options$gltfLoader === void 0 ? void 0 : _options$gltfLoader.loadAsync) && !(options === null || options === void 0 ? void 0 : options.fetchFn)) gltf = await loader.loadAsync(candidateUrl);
+				else if (activeFetch) {
+					var _response$headers;
+					const response = await activeFetch(candidateUrl);
+					if (!response.ok) {
+						failureReasons.push(`HTTP ${response.status} (${candidateUrl})`);
+						continue;
+					}
+					const contentType = ((_response$headers = response.headers) === null || _response$headers === void 0 ? void 0 : _response$headers.get("content-type")) ?? "";
+					const buffer = await response.arrayBuffer();
+					const check = isValidGlbOrGltfBuffer(buffer, contentType);
+					if (!check.ok) {
+						failureReasons.push(`${check.error} (${candidateUrl})`);
+						continue;
+					}
+					const basePath = candidateUrl.slice(0, candidateUrl.lastIndexOf("/") + 1);
+					gltf = await loader.parseAsync(buffer, basePath);
+				} else {
+					failureReasons.push(`Fetch mevcut değil (${candidateUrl})`);
+					continue;
+				}
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				failureReasons.push(`GLTFLoader hatası (${candidateUrl}): ${msg}`);
+				continue;
+			}
+			if (!gltf || !gltf.scene || (options === null || options === void 0 || (_options$shouldAbort3 = options.shouldAbort) === null || _options$shouldAbort3 === void 0 ? void 0 : _options$shouldAbort3.call(options))) {
+				if (gltf === null || gltf === void 0 ? void 0 : gltf.scene) disposeObjectTree(gltf.scene);
+				failureReasons.push(`Boş GLTF sahnesi (${candidateUrl})`);
+				continue;
+			}
+			try {
+				return {
+					charId,
+					charName,
+					source: "glb",
+					rig: fallbackRig,
+					modelUrl: candidateUrl,
+					manifestUrl,
+					clipCount: attachGlbToCharacterRig(fallbackRig, gltf.scene, gltf.animations ?? [], candidateUrl, {
+						...resolved.configOverrides,
+						...options === null || options === void 0 ? void 0 : options.normalization
+					}).clipCount,
+					reason: `${charName}: ${candidateUrl} yüklendi`,
+					attemptedUrls
+				};
+			} catch (err) {
+				disposeObjectTree(gltf.scene);
+				const msg = err instanceof Error ? err.message : String(err);
+				failureReasons.push(`Normalize hatası (${candidateUrl}): ${msg}`);
+			}
 		}
-		if (!gltf || !gltf.scene || (options === null || options === void 0 || (_options$shouldAbort2 = options.shouldAbort) === null || _options$shouldAbort2 === void 0 ? void 0 : _options$shouldAbort2.call(options))) {
-			if (gltf === null || gltf === void 0 ? void 0 : gltf.scene) disposeObjectTree(gltf.scene);
-			return {
-				charId,
-				source: "procedural_fallback",
-				rig: fallbackRig,
-				modelUrl: null,
-				clipCount: 0
-			};
-		}
-		const controller = attachGlbToCharacterRig(fallbackRig, gltf.scene, gltf.animations ?? [], resolved.url, {
-			...resolved.configOverrides,
-			...options === null || options === void 0 ? void 0 : options.normalization
-		});
 		return {
 			charId,
-			source: "glb",
-			rig: fallbackRig,
-			modelUrl: resolved.url,
-			clipCount: controller.clipCount
-		};
-	} catch {
-		return {
-			charId,
+			charName,
 			source: "procedural_fallback",
 			rig: fallbackRig,
 			modelUrl: null,
-			clipCount: 0
+			manifestUrl,
+			clipCount: 0,
+			reason: failureReasons.length > 0 ? failureReasons.join(" | ") : diagnostic,
+			attemptedUrls
+		};
+	} catch (err) {
+		return {
+			charId,
+			charName,
+			source: "procedural_fallback",
+			rig: fallbackRig,
+			modelUrl: null,
+			manifestUrl: null,
+			clipCount: 0,
+			reason: `Beklenmeyen yükleme hatası: ${err instanceof Error ? err.message : String(err)}`,
+			attemptedUrls
 		};
 	}
 }
@@ -69345,6 +69647,7 @@ var RunnerEngine = class {
 		this.targetSnowHex = this.activeZoneConfig.snowHex;
 		this.targetSnowOpacity = this.activeZoneConfig.snowOpacity;
 		this.characterRigs = /* @__PURE__ */ new Map();
+		this.characterLoadStatuses = /* @__PURE__ */ new Map();
 		this.chunks = [];
 		this.obstaclePool = [];
 		this.coinPool = [];
@@ -69652,10 +69955,37 @@ var RunnerEngine = class {
 			rig.root.visible = false;
 			this.scene.add(rig.root);
 			this.characterRigs.set(char.id, rig);
+			this.characterLoadStatuses.set(char.id, {
+				charId: char.id,
+				charName: char.name,
+				source: "procedural_fallback",
+				modelUrl: null,
+				manifestUrl: null,
+				clipCount: 0,
+				reason: `${char.name}: .glb kontrol ediliyor...`,
+				attemptedUrls: []
+			});
 			loadCharacter(char.id, {
 				textures: this.textures,
 				targetRig: rig,
 				shouldAbort: () => this.disposed
+			}).then((result) => {
+				if (this.disposed) return;
+				const status = {
+					charId: result.charId,
+					charName: result.charName,
+					source: result.source,
+					modelUrl: result.modelUrl,
+					manifestUrl: result.manifestUrl,
+					clipCount: result.clipCount,
+					reason: result.reason,
+					attemptedUrls: result.attemptedUrls
+				};
+				this.characterLoadStatuses.set(char.id, status);
+				if (char.id === this.characterId) {
+					var _this$callbacks$onCha, _this$callbacks;
+					(_this$callbacks$onCha = (_this$callbacks = this.callbacks).onCharacterLoadStatus) === null || _this$callbacks$onCha === void 0 || _this$callbacks$onCha.call(_this$callbacks, status);
+				}
 			});
 		}
 		const shadowGeo = new CircleGeometry(.68, 20);
@@ -70283,12 +70613,20 @@ var RunnerEngine = class {
 			chunk.nightLightsDecor.visible = chunk.wantNightLights && !nearUnderpass && !nearArch;
 		}
 	}
+	getActiveCharacterLoadStatus() {
+		return this.characterLoadStatuses.get(this.characterId) ?? null;
+	}
 	selectCharacter(id) {
 		const changed = this.characterId !== id;
 		this.characterId = id;
 		for (const [cid, rig] of this.characterRigs.entries()) {
 			rig.root.visible = cid === id;
 			if (cid === id) this.activeRig = rig;
+		}
+		const status = this.characterLoadStatuses.get(id);
+		if (status) {
+			var _this$callbacks$onCha2, _this$callbacks2;
+			(_this$callbacks$onCha2 = (_this$callbacks2 = this.callbacks).onCharacterLoadStatus) === null || _this$callbacks$onCha2 === void 0 || _this$callbacks$onCha2.call(_this$callbacks2, status);
 		}
 		if (this.gameState === "title") {
 			if (changed) this.triggerTitleCharacterReaction(id);
@@ -70529,10 +70867,10 @@ var RunnerEngine = class {
 		this.resetWorldForRun();
 		const shieldRes = consumeStarterShieldForRun(this.marketState);
 		if (shieldRes.shieldActivated) {
-			var _this$callbacks$onMar, _this$callbacks;
+			var _this$callbacks$onMar, _this$callbacks3;
 			this.marketState = shieldRes.nextState;
 			this.starterShieldActive = true;
-			(_this$callbacks$onMar = (_this$callbacks = this.callbacks).onMarketStateChange) === null || _this$callbacks$onMar === void 0 || _this$callbacks$onMar.call(_this$callbacks, this.marketState);
+			(_this$callbacks$onMar = (_this$callbacks3 = this.callbacks).onMarketStateChange) === null || _this$callbacks$onMar === void 0 || _this$callbacks$onMar.call(_this$callbacks3, this.marketState);
 			this.emitPickupToast("Koruma Kalkanı Aktif!", "#22d3ee");
 		} else this.starterShieldActive = false;
 		this.gameState = "playing";
@@ -72079,11 +72417,11 @@ var RunnerEngine = class {
 				this.score += pts;
 				this.multiplier = advanceMultiplier(this.multiplier, char);
 				if (coin.kind === "gold_coin") {
-					var _this$callbacks$onMar2, _this$callbacks2;
+					var _this$callbacks$onMar2, _this$callbacks4;
 					const goldGain = 1 + specialMods.extraVaultCoinPerPickup;
 					this.coins += goldGain;
 					this.marketState = addGoldToVault(this.marketState, goldGain);
-					(_this$callbacks$onMar2 = (_this$callbacks2 = this.callbacks).onMarketStateChange) === null || _this$callbacks$onMar2 === void 0 || _this$callbacks$onMar2.call(_this$callbacks2, this.marketState);
+					(_this$callbacks$onMar2 = (_this$callbacks4 = this.callbacks).onMarketStateChange) === null || _this$callbacks$onMar2 === void 0 || _this$callbacks$onMar2.call(_this$callbacks4, this.marketState);
 					this.sound.playCoin();
 					this.spawnBurst(coin.x, coin.y, coin.z, 5, 0xfbbf24, 3.2);
 					this.emitPickupToast(goldGain > 1 ? `+${goldGain} Altın · +${pts}` : `+Altın · +${pts}`, "#fcd34d");
@@ -72277,7 +72615,7 @@ var RunnerEngine = class {
 		}
 	}
 	startLevelCompleteCelebration() {
-		var _this$callbacks$onMar3, _this$callbacks3;
+		var _this$callbacks$onMar3, _this$callbacks5;
 		const cfg = this.activeLevelConfig;
 		this.isLevelCompleting = true;
 		this.levelCompleteTimer = .9;
@@ -72306,7 +72644,7 @@ var RunnerEngine = class {
 			});
 			milestoneShieldGranted = true;
 		}
-		(_this$callbacks$onMar3 = (_this$callbacks3 = this.callbacks).onMarketStateChange) === null || _this$callbacks$onMar3 === void 0 || _this$callbacks$onMar3.call(_this$callbacks3, this.marketState);
+		(_this$callbacks$onMar3 = (_this$callbacks5 = this.callbacks).onMarketStateChange) === null || _this$callbacks$onMar3 === void 0 || _this$callbacks$onMar3.call(_this$callbacks5, this.marketState);
 		const progress = saveStoryLevelResult(cfg.level, stars);
 		saveBestScore(Math.round(this.score));
 		this.pendingLevelSummary = {
@@ -72335,8 +72673,8 @@ var RunnerEngine = class {
 		this.policeShadow.visible = false;
 		this.policeDogShadow.visible = false;
 		if (this.pendingLevelSummary) {
-			var _this$callbacks$onLev, _this$callbacks4;
-			(_this$callbacks$onLev = (_this$callbacks4 = this.callbacks).onLevelComplete) === null || _this$callbacks$onLev === void 0 || _this$callbacks$onLev.call(_this$callbacks4, this.pendingLevelSummary);
+			var _this$callbacks$onLev, _this$callbacks6;
+			(_this$callbacks$onLev = (_this$callbacks6 = this.callbacks).onLevelComplete) === null || _this$callbacks$onLev === void 0 || _this$callbacks$onLev.call(_this$callbacks6, this.pendingLevelSummary);
 		}
 	}
 	finishGameOver() {
@@ -72574,9 +72912,14 @@ function App() {
 	}));
 	const [runSummary, setRunSummary] = (0, import_react.useState)(null);
 	const [levelCompleteSummary, setLevelCompleteSummary] = (0, import_react.useState)(null);
+	const [charLoadStatus, setCharLoadStatus] = (0, import_react.useState)(null);
+	const [charStatusDismissed, setCharStatusDismissed] = (0, import_react.useState)(false);
 	(0, import_react.useEffect)(() => {
 		document.body.dataset.state = gameState;
 	}, [gameState]);
+	(0, import_react.useEffect)(() => {
+		setCharStatusDismissed(false);
+	}, [selectedCharacter]);
 	const handleToggleMute = (0, import_react.useCallback)(() => {
 		if (!soundRef.current) return;
 		const nextMuted = soundRef.current.toggleMute();
@@ -72747,6 +73090,7 @@ function App() {
 		const engine = new RunnerEngine(mountEl, sound, {
 			onHudUpdate: (snapshot) => setHud(snapshot),
 			onMarketStateChange: (nextMarket) => setMarketState(nextMarket),
+			onCharacterLoadStatus: (status) => setCharLoadStatus(status),
 			onGameOver: (summary) => {
 				setRunSummary(summary);
 				setBestScore(summary.bestScore);
@@ -72768,6 +73112,8 @@ function App() {
 		engine.setMarketState(marketStateRef.current);
 		engine.setPlayConfig(playModeRef.current, selectedLevelRef.current);
 		engineRef.current = engine;
+		const initialLoadStatus = engine.getActiveCharacterLoadStatus();
+		if (initialLoadStatus) setCharLoadStatus(initialLoadStatus);
 		setEngineReady(true);
 		if (new URLSearchParams(window.location.search).get("autostart") === "1") {
 			setSplashVisible(false);
@@ -72825,6 +73171,46 @@ function App() {
 				onStart: handleStart,
 				onOpenMenu: () => setMenuOpen(true),
 				onOpenMarket: handleOpenMarket
+			}),
+			!splashVisible && charLoadStatus && !charStatusDismissed && (gameState === "title" || gameState === "playing") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				"data-testid": "glb-load-status",
+				"data-source": charLoadStatus.source,
+				className: `pointer-events-auto absolute z-20 flex max-w-[270px] items-start gap-2 rounded-xl border px-2.5 py-1.5 text-[11px] leading-snug shadow-lg sm:max-w-[330px] ${gameState === "title" ? "left-3 top-3 sm:left-5 sm:top-5" : "left-2.5 top-[72px] sm:left-4 sm:top-[82px]"} ${charLoadStatus.source === "glb" ? "border-emerald-400/35 bg-[#0f2419]/90 text-emerald-100" : "border-amber-400/45 bg-[#2a170b]/92 text-amber-100"}`,
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: `mt-0.5 shrink-0 font-bold ${charLoadStatus.source === "glb" ? "text-emerald-300" : "text-amber-300"}`,
+						children: charLoadStatus.source === "glb" ? "GLB" : "YEDEK"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "min-w-0 flex-1 break-words",
+						children: charLoadStatus.source === "glb" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "font-bold text-white",
+								children: charLoadStatus.charName
+							}),
+							" ",
+							"·",
+							" ",
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "font-mono text-[10px] text-emerald-200",
+								children: charLoadStatus.modelUrl
+							})
+						] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+							className: "font-bold text-amber-200",
+							children: [charLoadStatus.charName, " (.glb yüklenemedi)"]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-[10px] text-amber-100/90",
+							children: charLoadStatus.reason
+						})] })
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => setCharStatusDismissed(true),
+						"aria-label": "Model durum kutusunu kapat",
+						className: "shrink-0 rounded px-1 text-xs font-bold text-white/65 hover:text-white",
+						children: "×"
+					})
+				]
 			}),
 			menuOpen && gameState === "title" && !splashVisible && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MenuModal, {
 				playMode,

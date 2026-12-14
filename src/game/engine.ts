@@ -6,7 +6,7 @@ import {
   buildCharacterById,
   type CharacterRig,
 } from './characterFactory';
-import { loadCharacter } from './characterLoader';
+import { loadCharacter, type CharacterLoadStatus } from './characterLoader';
 import {
   buildAntakyaBuilding,
   buildAsiSkylineCluster,
@@ -269,6 +269,7 @@ export interface EngineCallbacks {
   onMuteToggleRequest: () => void;
   onStartFromTitleRequest: () => void;
   onMarketStateChange?: (state: MarketSaveState) => void;
+  onCharacterLoadStatus?: (status: CharacterLoadStatus) => void;
 }
 
 export class RunnerEngine {
@@ -332,6 +333,7 @@ export class RunnerEngine {
 
   // Character rigs cache
   private characterRigs = new Map<CharacterId, CharacterRig>();
+  private characterLoadStatuses = new Map<CharacterId, CharacterLoadStatus>();
   private activeRig!: CharacterRig;
   private playerShadow!: THREE.Mesh;
   private policeRig!: PoliceRig;
@@ -630,13 +632,39 @@ export class RunnerEngine {
       this.scene.add(rig.root);
       this.characterRigs.set(char.id, rig);
 
-      // Merkezi loadCharacter(charId) çağrısı: varlıklar/ (01_hakan.glb ... 22_esra.glb)
-      // içinde .glb varsa arka planda normalize edip bağlar; yoksa oyun beklemeden
-      // ve hata vermeden anında hazırlanmış kod içi yedek karakterle çalışmaya devam eder.
+      this.characterLoadStatuses.set(char.id, {
+        charId: char.id,
+        charName: char.name,
+        source: 'procedural_fallback',
+        modelUrl: null,
+        manifestUrl: null,
+        clipCount: 0,
+        reason: `${char.name}: .glb kontrol ediliyor...`,
+        attemptedUrls: [],
+      });
+
+      // Merkezi loadCharacter(charId) çağrısı: models/characters/ ve modeller/karakterler/
+      // içinde .glb varsa normalize edip bağlar; yoksa oyun beklemeden yedek karakterle devam eder.
       void loadCharacter(char.id, {
         textures: this.textures,
         targetRig: rig,
         shouldAbort: () => this.disposed,
+      }).then((result) => {
+        if (this.disposed) return;
+        const status: CharacterLoadStatus = {
+          charId: result.charId,
+          charName: result.charName,
+          source: result.source,
+          modelUrl: result.modelUrl,
+          manifestUrl: result.manifestUrl,
+          clipCount: result.clipCount,
+          reason: result.reason,
+          attemptedUrls: result.attemptedUrls,
+        };
+        this.characterLoadStatuses.set(char.id, status);
+        if (char.id === this.characterId) {
+          this.callbacks.onCharacterLoadStatus?.(status);
+        }
       });
     }
 
@@ -1383,6 +1411,10 @@ export class RunnerEngine {
     }
   }
 
+  public getActiveCharacterLoadStatus(): CharacterLoadStatus | null {
+    return this.characterLoadStatuses.get(this.characterId) ?? null;
+  }
+
   public selectCharacter(id: CharacterId): void {
     const changed = this.characterId !== id;
     this.characterId = id;
@@ -1391,6 +1423,10 @@ export class RunnerEngine {
       if (cid === id) {
         this.activeRig = rig;
       }
+    }
+    const status = this.characterLoadStatuses.get(id);
+    if (status) {
+      this.callbacks.onCharacterLoadStatus?.(status);
     }
     if (this.gameState === 'title') {
       if (changed) {

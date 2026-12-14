@@ -12,6 +12,7 @@ import { GameOverModal, LevelCompleteModal, PauseModal } from './components/Moda
 import { SplashScreen } from './components/SplashScreen';
 import { TitleOverlay } from './components/TitleOverlay';
 import { SoundEngine } from './game/audio';
+import type { CharacterLoadStatus } from './game/characterLoader';
 import { RunnerEngine } from './game/engine';
 import {
   SKATEBOARD_COOLDOWN,
@@ -127,10 +128,18 @@ export default function App() {
   const [runSummary, setRunSummary] = useState<RunSummary | null>(null);
   const [levelCompleteSummary, setLevelCompleteSummary] =
     useState<LevelCompleteSummary | null>(null);
+  const [charLoadStatus, setCharLoadStatus] = useState<CharacterLoadStatus | null>(
+    null,
+  );
+  const [charStatusDismissed, setCharStatusDismissed] = useState(false);
 
   useEffect(() => {
     document.body.dataset.state = gameState;
   }, [gameState]);
+
+  useEffect(() => {
+    setCharStatusDismissed(false);
+  }, [selectedCharacter]);
 
   const handleToggleMute = useCallback(() => {
     if (!soundRef.current) return;
@@ -321,6 +330,7 @@ export default function App() {
     const engine = new RunnerEngine(mountEl, sound, {
       onHudUpdate: (snapshot) => setHud(snapshot),
       onMarketStateChange: (nextMarket) => setMarketState(nextMarket),
+      onCharacterLoadStatus: (status) => setCharLoadStatus(status),
       onGameOver: (summary) => {
         setRunSummary(summary);
         setBestScore(summary.bestScore);
@@ -349,6 +359,10 @@ export default function App() {
     engine.setMarketState(marketStateRef.current);
     engine.setPlayConfig(playModeRef.current, selectedLevelRef.current);
     engineRef.current = engine;
+    const initialLoadStatus = engine.getActiveCharacterLoadStatus();
+    if (initialLoadStatus) {
+      setCharLoadStatus(initialLoadStatus);
+    }
     setEngineReady(true);
 
     const params = new URLSearchParams(window.location.search);
@@ -414,6 +428,65 @@ export default function App() {
           onOpenMarket={handleOpenMarket}
         />
       )}
+
+      {!splashVisible &&
+        charLoadStatus &&
+        !charStatusDismissed &&
+        (gameState === 'title' || gameState === 'playing') && (
+          <div
+            data-testid="glb-load-status"
+            data-source={charLoadStatus.source}
+            className={`pointer-events-auto absolute z-20 flex max-w-[270px] items-start gap-2 rounded-xl border px-2.5 py-1.5 text-[11px] leading-snug shadow-lg sm:max-w-[330px] ${
+              gameState === 'title'
+                ? 'left-3 top-3 sm:left-5 sm:top-5'
+                : 'left-2.5 top-[72px] sm:left-4 sm:top-[82px]'
+            } ${
+              charLoadStatus.source === 'glb'
+                ? 'border-emerald-400/35 bg-[#0f2419]/90 text-emerald-100'
+                : 'border-amber-400/45 bg-[#2a170b]/92 text-amber-100'
+            }`}
+          >
+            <span
+              className={`mt-0.5 shrink-0 font-bold ${
+                charLoadStatus.source === 'glb'
+                  ? 'text-emerald-300'
+                  : 'text-amber-300'
+              }`}
+            >
+              {charLoadStatus.source === 'glb' ? 'GLB' : 'YEDEK'}
+            </span>
+            <div className="min-w-0 flex-1 break-words">
+              {charLoadStatus.source === 'glb' ? (
+                <p>
+                  <span className="font-bold text-white">
+                    {charLoadStatus.charName}
+                  </span>{' '}
+                  ·{' '}
+                  <span className="font-mono text-[10px] text-emerald-200">
+                    {charLoadStatus.modelUrl}
+                  </span>
+                </p>
+              ) : (
+                <>
+                  <p className="font-bold text-amber-200">
+                    {charLoadStatus.charName} (.glb yüklenemedi)
+                  </p>
+                  <p className="text-[10px] text-amber-100/90">
+                    {charLoadStatus.reason}
+                  </p>
+                </>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setCharStatusDismissed(true)}
+              aria-label="Model durum kutusunu kapat"
+              className="shrink-0 rounded px-1 text-xs font-bold text-white/65 hover:text-white"
+            >
+              ×
+            </button>
+          </div>
+        )}
 
       {menuOpen && gameState === 'title' && !splashVisible && (
         <MenuModal
