@@ -1,0 +1,157 @@
+name: Android İmzalı APK Oluştur
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-android-apk:
+    name: Build Signed Capacitor Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Repoyu Çek
+        uses: actions/checkout@v4
+
+      - name: Node.js Kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Bağımlılıkları Yükle
+        run: npm install --legacy-peer-deps
+
+      - name: Web Uygulamasını Derle (dist & www)
+        run: npm run build
+
+      - name: Java 17 (Temurin) Kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: www İçeriğini Android Projesine Senkronize Et
+        run: npx cap sync android
+
+      - name: Gradle Maven Central Yansıtıcısını Yapılandır
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat <<'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+          def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def centralPrefixes = [
+              'https://repo.maven.apache.org/maven2',
+              'https://repo1.maven.org/maven2'
+          ]
+
+          def isCentralRepo = { repo ->
+              if (!(repo instanceof MavenArtifactRepository)) {
+                  return false
+              }
+              def urlStr = repo.url?.toString() ?: ''
+              return centralPrefixes.any { prefix -> urlStr.startsWith(prefix) }
+          }
+
+          def isMirrorRepo = { repo ->
+              if (!(repo instanceof MavenArtifactRepository)) {
+                  return false
+              }
+              def urlStr = repo.url?.toString() ?: ''
+              return urlStr.startsWith('https://maven-central.storage-download.googleapis.com/maven2')
+          }
+
+          def adjusting = Collections.newSetFromMap(new IdentityHashMap())
+
+          def reorderRepos = { repos ->
+              if (repos == null || adjusting.contains(repos)) {
+                  return
+              }
+              def centralRepos = repos.findAll { isCentralRepo(it) }
+              if (centralRepos.isEmpty()) {
+                  return
+              }
+              adjusting.add(repos)
+              try {
+                  def mirrorRepo = repos.find { isMirrorRepo(it) }
+                  if (mirrorRepo == null) {
+                      mirrorRepo = repos.maven {
+                          name = 'GoogleMavenCentralMirror'
+                          url = mirrorUrl
+                      }
+                  }
+                  repos.remove(mirrorRepo)
+                  repos.addFirst(mirrorRepo)
+                  centralRepos.each { repo ->
+                      repos.remove(repo)
+                      repos.addLast(repo)
+                  }
+              } finally {
+                  adjusting.remove(repos)
+              }
+          }
+
+          gradle.settingsEvaluated { settings ->
+              reorderRepos(settings.pluginManagement.repositories)
+              reorderRepos(settings.dependencyResolutionManagement.repositories)
+          }
+
+          gradle.allprojects { project ->
+              reorderRepos(project.buildscript.repositories)
+              project.buildscript.repositories.whenObjectAdded {
+                  reorderRepos(project.buildscript.repositories)
+              }
+              reorderRepos(project.repositories)
+              project.repositories.whenObjectAdded {
+                  reorderRepos(project.repositories)
+              }
+          }
+          EOF
+
+      - name: Release İmza Anahtarını (Keystore) Hazırla
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_PATH="${{ github.workspace }}/android/app/release-keystore.jks"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            echo "ANDROID_KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            FALLBACK_PASS="HatayRunnerRelease2026!"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias hatayrunner \
+              -storepass "$FALLBACK_PASS" \
+              -keypass "$FALLBACK_PASS" \
+              -dname "CN=Hatay Kosusu 3D, OU=Mobile, O=HakanGul, L=Antakya, ST=Hatay, C=TR"
+            echo "ANDROID_KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$FALLBACK_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=hatayrunner" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$FALLBACK_PASS" >> "$GITHUB_ENV"
+          fi
+
+      - name: İmzalı Android Release APK Derle
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleRelease
+
+      - name: İmzalı APK Dosyasını Artifact Olarak Yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: hatay-kosu-signed-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error

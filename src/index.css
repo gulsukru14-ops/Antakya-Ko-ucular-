@@ -1,0 +1,159 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #1a120b;
+    color: #fffaf2;
+  }
+}
+
+.font-display {
+  font-family: 'Outfit', 'Plus Jakarta Sans', sans-serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-text-stroke {
+  text-shadow:
+    0 2px 6px rgba(15, 10, 6, 0.72),
+    0 0 2px rgba(15, 10, 6, 0.85);
+}
+
+@keyframes floatUpFade {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.86);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, 0px) scale(1.06);
+  }
+  80% {
+    opacity: 1;
+    transform: translate(-50%, -14px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -26px) scale(0.95);
+  }
+}
+
+.animate-near-miss {
+  animation: floatUpFade 1.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes pickupToastPop {
+  0% {
+    opacity: 0.9;
+    transform: translate(-50%, 6px) scale(0.92);
+  }
+  16% {
+    opacity: 1;
+    transform: translate(-50%, 0px) scale(1.04);
+  }
+  82% {
+    opacity: 1;
+    transform: translate(-50%, -8px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -14px) scale(0.96);
+  }
+}
+
+.animate-pickup-toast {
+  animation: pickupToastPop 1.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes cardSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateX(28px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+.animate-culture-card {
+  animation: cardSlideIn 0.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes splashSnowFall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -12vh, 0) scale(0.85);
+  }
+  15% {
+    opacity: 0.75;
+  }
+  85% {
+    opacity: 0.65;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(24px, 108vh, 0) scale(1);
+  }
+}
+
+@keyframes splashLogoFloat {
+  0%,
+  100% {
+    transform: translateY(0px) scale(1);
+  }
+  50% {
+    transform: translateY(-6px) scale(1.015);
+  }
+}
+
+.animate-splash-snow {
+  animation: splashSnowFall linear infinite;
+}
+
+.animate-splash-logo {
+  animation: splashLogoFloat 3.6s ease-in-out infinite;
+}
+
+@keyframes vaultShine {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0);
+  }
+  40% {
+    transform: scale(1.045);
+    box-shadow: 0 0 22px 4px rgba(251, 191, 36, 0.42);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0);
+  }
+}
+
+.animate-vault-shine {
+  animation: vaultShine 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-splash-snow,
+  .animate-splash-logo,
+  .animate-vault-shine {
+    animation: none;
+  }
+}
+
+

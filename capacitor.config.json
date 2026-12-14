@@ -1,0 +1,9 @@
+{
+  "appId": "com.hakangul.hatayrunner",
+  "appName": "Hatay Koşu",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#1a120b"
+  }
+}
